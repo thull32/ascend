@@ -26,7 +26,9 @@ struct TrackOverview<'a> {
     title: &'a str,
     description: &'a str,
     icon: &'a str,
-    phase: u8,
+    /// `None` for an elective track.
+    phase: Option<u8>,
+    elective: bool,
     lesson_count: usize,
     estimated_hours: f32,
     modules: Vec<ModuleOverview<'a>>,
@@ -76,6 +78,7 @@ async fn curriculum(State(state): State<AppState>, headers: HeaderMap) -> Respon
             description: &t.description,
             icon: &t.icon,
             phase: t.phase,
+            elective: t.elective,
             lesson_count: t.lesson_count,
             estimated_hours: t.estimated_hours,
             modules: t
@@ -171,9 +174,12 @@ async fn roadmap(
     State(state): State<AppState>,
     MaybeUser(user): MaybeUser,
 ) -> ApiResult<Json<ascend_core::services::roadmap::Roadmap>> {
-    let (progress, hours) = match &user {
-        Some(u) => (Some(state.progress.summary(u.id).await?), u.weekly_hours as f32),
-        None => (None, 8.0),
+    let (progress, enrolled, hours) = match &user {
+        Some(u) => {
+            let (progress, enrolled) = tokio::try_join!(state.progress.summary(u.id), state.electives.enrolled(u.id))?;
+            (Some(progress), enrolled, u.weekly_hours as f32)
+        }
+        None => (None, Default::default(), 8.0),
     };
-    Ok(Json(state.roadmap.build(progress.as_ref(), hours)))
+    Ok(Json(state.roadmap.build_for(progress.as_ref(), &enrolled, hours)))
 }

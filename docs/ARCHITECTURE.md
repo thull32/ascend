@@ -75,6 +75,10 @@ browser and validated against `pg_timezone_names`); Postgres does the conversion
 
 Content is **not** in the database. Rows reference content by stable slug (`track/module/lesson`), so
 lessons can be edited and redeployed without a migration, and progress survives re-ordering.
+Elective tracks (`elective: true` in `track.md`, e.g. a language track) sit outside the roadmap's
+phases; `track_enrolments` (m0021, cascading) records the ones a learner joined, and the roadmap
+lists every elective with its own next lesson once enrolled (`services/electives.rs`,
+`services/roadmap.rs`).
 
 ## Content engine
 

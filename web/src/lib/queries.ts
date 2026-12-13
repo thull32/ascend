@@ -53,6 +53,14 @@ export function useSetLessonStatus() {
   });
 }
 
+export function useSetElective() {
+  const invalidate = useInvalidateProgress();
+  return useMutation({
+    mutationFn: ({ track, enrolled }: { track: string; enrolled: boolean }) => api.put(`/electives/${track}`, { enrolled }),
+    onSuccess: invalidate,
+  });
+}
+
 export function useSetModulePreference() {
   const invalidate = useInvalidateProgress();
   return useMutation({

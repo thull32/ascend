@@ -34,7 +34,12 @@ pub struct Track {
     pub description: String,
     pub icon: String,
     /// 1 = foundations … 6 = senior polish. Drives the roadmap ordering.
-    pub phase: u8,
+    /// `None` exactly when the track is elective: electives sit outside the
+    /// phases.
+    pub phase: Option<u8>,
+    /// An elective (a language track, say) stays out of the default roadmap
+    /// until the learner enrols in it.
+    pub elective: bool,
     pub order: u32,
     pub intro: String,
     pub modules: Vec<Module>,
@@ -232,6 +237,10 @@ impl Curriculum {
     }
     pub fn track(&self, slug: &str) -> Option<&Track> {
         self.tracks.iter().find(|t| t.slug == slug)
+    }
+    /// The elective track with this slug, if there is one.
+    pub fn elective(&self, slug: &str) -> Option<&Track> {
+        self.track(slug).filter(|t| t.elective)
     }
     /// Every lesson slug in curriculum order.
     pub fn ordered_lesson_slugs(&self) -> Vec<String> {

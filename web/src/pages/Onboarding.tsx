@@ -23,7 +23,7 @@ export default function Onboarding() {
   const [busy, setBusy] = useState(false);
 
   if (!curriculum.data) return <Spinner className="mt-20" />;
-  const modules = curriculum.data.tracks.filter((t) => t.phase <= 2).flatMap((t) => t.modules.map((m) => ({ ...m, track: t.title })));
+  const modules = curriculum.data.tracks.filter((t) => t.phase !== null && t.phase <= 2).flatMap((t) => t.modules.map((m) => ({ ...m, track: t.title })));
 
   const finish = async () => {
     setBusy(true);

@@ -2251,3 +2251,108 @@ async fn replicas_share_the_security_limits() {
     let secs: u64 = r.headers["retry-after"].to_str().unwrap().parse().unwrap();
     assert!((1..=60).contains(&secs), "retry-after {secs}");
 }
+
+/// The fixture curriculum has one core track (`basics`, one lesson) and one
+/// elective (`lang`, two lessons in `lang/syntax`).
+#[tokio::test]
+async fn elective_tracks_stay_off_the_roadmap_until_a_learner_enrols() {
+    let Some(app) = test_app().await else { return };
+    let elective =
+        |r: &Res| r.body["electives"].as_array().unwrap().iter().find(|e| e["track_slug"] == "lang").cloned();
+
+    // The catalogue marks the elective, outside the phases.
+    let c = app.call("GET", "/api/curriculum", None, None, false).await;
+    let tracks = c.body["tracks"].as_array().unwrap();
+    let lang = tracks.iter().find(|t| t["slug"] == "lang").unwrap();
+    assert_eq!((lang["elective"].as_bool(), lang["phase"].is_null()), (Some(true), true));
+    let basics = tracks.iter().find(|t| t["slug"] == "basics").unwrap();
+    assert_eq!((basics["elective"].as_bool(), basics["phase"].as_u64()), (Some(false), Some(1)));
+    let t = app.call("GET", "/api/curriculum/tracks/lang", None, None, false).await;
+    assert_eq!((t.status, t.body["elective"].as_bool()), (StatusCode::OK, Some(true)));
+    // Finishing the core path does not lead into the elective.
+    let hello = app.call("GET", "/api/lessons/basics/intro/hello", None, None, false).await;
+    assert!(hello.body["next"].is_null(), "{}", hello.body["next"]);
+
+    // Anonymous: listed, not enrolled, and nowhere else on the roadmap.
+    let r = app.call("GET", "/api/roadmap", None, None, false).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let e = elective(&r).expect("elective listed");
+    assert_eq!((e["enrolled"].as_bool(), e["next_lesson"].is_null()), (Some(false), true));
+    assert_eq!(
+        (e["lesson_count"].as_u64(), e["completed"].as_u64(), e["icon"].as_str()),
+        (Some(2), Some(0), Some("code"))
+    );
+    assert_eq!(e["modules"][0]["slug"], "lang/syntax");
+    assert!(!r.body["phases"].to_string().contains("lang/"), "{}", r.body["phases"]);
+    assert_eq!(r.body["next_lesson"]["slug"], "basics/intro/hello");
+    let core_hours = r.body["remaining_hours"].as_f64().unwrap();
+    assert!(core_hours < 0.3, "only the core lesson's ten minutes count: {core_hours}");
+
+    // Enrolling needs an account, and an elective by that name.
+    let enrol = |cookie: Option<String>, track: &str, enrolled: bool| {
+        let (app, path) = (&app, format!("/api/electives/{track}"));
+        async move { app.call("PUT", &path, Some(json!({ "enrolled": enrolled })), cookie.as_deref(), true).await }
+    };
+    assert_eq!(enrol(None, "lang", true).await.status, StatusCode::UNAUTHORIZED);
+    let (cookie, _) = app.register().await;
+    let me = Some(cookie.clone());
+    let id = user_id(&app, &cookie).await;
+    let r = app.call("GET", "/api/roadmap", None, Some(&cookie), false).await;
+    assert_eq!(elective(&r).unwrap()["enrolled"], false, "a new learner is not enrolled");
+    for (track, why) in [("basics", "a core track"), ("nope", "an unknown track")] {
+        let r = enrol(me.clone(), track, true).await;
+        assert_eq!((r.status, r.body["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{why}");
+    }
+    let rows = "SELECT count(*)::bigint AS n FROM track_enrolments WHERE user_id = $1";
+    assert_eq!(count(&app, rows, id).await, 0);
+
+    // Enrol, twice: one row, and the elective has a next lesson of its own.
+    for _ in 0..2 {
+        let r = enrol(me.clone(), "lang", true).await;
+        assert_eq!((r.status, &r.body), (StatusCode::OK, &json!({ "ok": true })));
+    }
+    assert_eq!(count(&app, rows, id).await, 1);
+    let r = app.call("GET", "/api/roadmap", None, Some(&cookie), false).await;
+    let e = elective(&r).unwrap();
+    assert_eq!(e["enrolled"], true);
+    assert_eq!(e["next_lesson"]["slug"], "lang/syntax/variables");
+    assert_eq!(r.body["next_lesson"]["slug"], "basics/intro/hello", "the core path is unchanged");
+    assert_eq!(r.body["remaining_hours"].as_f64(), Some(core_hours));
+
+    // Progress in the elective moves its next lesson, not the roadmap's.
+    let done = app
+        .call(
+            "PUT",
+            "/api/progress/lessons/lang/syntax/variables",
+            Some(json!({"status": "completed"})),
+            Some(&cookie),
+            true,
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::OK);
+    let r = app.call("GET", "/api/roadmap", None, Some(&cookie), false).await;
+    let e = elective(&r).unwrap();
+    assert_eq!((e["completed"].as_u64(), e["next_lesson"]["slug"].as_str()), (Some(1), Some("lang/syntax/loops")));
+    assert_eq!(r.body["next_lesson"]["slug"], "basics/intro/hello");
+
+    // Leave, twice: no row, no next lesson, progress kept.
+    for _ in 0..2 {
+        assert_eq!(enrol(me.clone(), "lang", false).await.status, StatusCode::OK);
+    }
+    assert_eq!(count(&app, rows, id).await, 0);
+    let r = app.call("GET", "/api/roadmap", None, Some(&cookie), false).await;
+    let e = elective(&r).unwrap();
+    assert_eq!(
+        (e["enrolled"].as_bool(), e["next_lesson"].is_null(), e["completed"].as_u64()),
+        (Some(false), true, Some(1))
+    );
+
+    // Admins see the enrolment with the account; deleting the account removes it.
+    assert_eq!(enrol(me.clone(), "lang", true).await.status, StatusCode::OK);
+    assert_eq!(app.state.admin.user(id).await.unwrap().electives, ["lang"]);
+    let gone = app
+        .call("DELETE", "/api/auth/me", Some(json!({"password": "correct-horse-battery"})), Some(&cookie), true)
+        .await;
+    assert_eq!(gone.status, StatusCode::OK, "{:?}", gone.body);
+    assert_eq!(count(&app, rows, id).await, 0);
+}

@@ -315,6 +315,8 @@ pub struct UserDetail {
     /// The invite the account signed up with, if it needed one.
     pub invite: Option<InviteSource>,
     pub reports: Vec<super::reports::ReportRow>,
+    /// Slugs of the elective tracks the learner is enrolled in.
+    pub electives: Vec<String>,
 }
 
 #[derive(Debug, Serialize, FromQueryResult)]
@@ -389,7 +391,9 @@ pub struct ModuleStats {
 pub struct TrackStats {
     pub slug: String,
     pub title: String,
-    pub phase: u8,
+    /// `None` for an elective track.
+    pub phase: Option<u8>,
+    pub elective: bool,
     pub lesson_count: usize,
     pub estimated_hours: f32,
     pub modules: Vec<ModuleStats>,
@@ -715,9 +719,17 @@ impl AdminService {
             .list(super::reports::ReportFilter { status: None, reporter: Some(id) }, Page { offset: 0, limit: 50 })
             .await?
             .items;
+        let mut electives: Vec<String> =
+            super::electives::ElectiveService::new(self.db.clone(), self.curriculum.clone())
+                .enrolled(id)
+                .await?
+                .into_iter()
+                .collect();
+        electives.sort();
         Ok(UserDetail {
             invite,
             reports,
+            electives,
             account: user.into(),
             progress,
             activity,
@@ -1003,6 +1015,7 @@ impl AdminService {
                 slug: t.slug.clone(),
                 title: t.title.clone(),
                 phase: t.phase,
+                elective: t.elective,
                 lesson_count: t.lesson_count,
                 estimated_hours: t.estimated_hours,
                 modules: t

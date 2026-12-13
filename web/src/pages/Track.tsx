@@ -17,6 +17,15 @@ export default function TrackPage() {
     <div className="mx-auto max-w-4xl">
       <Crumbs items={[{ to: "/learn", label: "Curriculum" }, { label: t.title }]} />
       <PageTitle title={t.title} subtitle={`${t.modules.length} modules · ${t.lesson_count} lessons · ${formatHours(t.estimated_hours)}`} />
+      {t.elective && (
+        <p className="mb-4 text-sm text-muted" data-testid="elective-note">
+          An elective, outside the core path.{" "}
+          <Link to="/roadmap" className="text-accent">
+            Enrol from your roadmap
+          </Link>{" "}
+          to follow it alongside.
+        </p>
+      )}
       <Markdown source={t.intro} className="prose-ascend prose max-w-none mb-8" />
       <ol className="space-y-3">
         {t.modules.map((m, i) => {
