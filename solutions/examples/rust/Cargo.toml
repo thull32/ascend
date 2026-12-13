@@ -58,5 +58,7 @@ tracing-opentelemetry = "0.34"
 proptest = "1"
 insta = { version = "1", features = ["json", "redactions"] }
 mockall = "0.15"
+# Benchmarks in the performance lesson (default features: plots and rayon).
+criterion = "0.8"
 
 [workspace]
