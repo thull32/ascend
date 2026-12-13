@@ -14,8 +14,8 @@ import { Spinner } from "./ui";
 import { escapeCurrency } from "../lib/markdown";
 import { cn } from "../lib/utils";
 
-/** Inline code spans in quiz text, styled like lesson prose. */
-const TEXT_CODE = "[&_code]:font-mono [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-elev-2 [&_:not(pre)>code]:px-[0.3em] [&_:not(pre)>code]:py-[0.05em] [&_:not(pre)>code]:text-[0.9em]";
+/** Quiz text as lesson prose has it (`.prose-ascend`): inline code spans styled alike, and a token longer than the line wraps. */
+const TEXT_CODE = "break-words [&_code]:font-mono [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-elev-2 [&_:not(pre)>code]:px-[0.3em] [&_:not(pre)>code]:py-[0.05em] [&_:not(pre)>code]:text-[0.9em]";
 
 const Mermaid = lazy(() => import("./Mermaid"));
 const VizBlock = lazy(() => import("../viz/VizBlock"));
@@ -114,7 +114,7 @@ function textOnly(this: { data: (key?: string) => unknown }, options?: { inline?
 
 const textComponents = {
   a({ href, children }: ComponentProps<"a">) {
-    if (href && href.startsWith("/")) return <Link to={href}>{children}</Link>;
+    if (href && href.startsWith("/")) return <Link to={href} className="text-accent underline">{children}</Link>;
     return (
       <a href={href} target="_blank" rel="noreferrer" className="text-accent underline">
         {children}
@@ -140,15 +140,22 @@ const inlineComponents = {
   },
 };
 
-/** Renders a quiz question, option or explanation. See `TEXT_DISABLED`. */
-export function MarkdownText({ source, inline, className }: { source: string; inline?: boolean; className?: string }) {
+// Inline content whose links stay links: exercise hints, which no label wraps.
+const inlineLinkComponents = { ...inlineComponents, a: textComponents.a };
+
+/**
+ * Renders a quiz question, option or explanation, or an exercise's hint, title or rule. See
+ * `TEXT_DISABLED`. `inline` renders inline content only and drops links, because a quiz option sits
+ * inside a label; `links` keeps them where nothing wraps the text.
+ */
+export function MarkdownText({ source, inline, links, className }: { source: string; inline?: boolean; links?: boolean; className?: string }) {
   const Tag = inline ? "span" : "div";
   return (
     <Tag className={cn(TEXT_CODE, className)}>
       <ReactMarkdown
         remarkPlugins={[[textOnly, { inline }]]}
         rehypePlugins={inline ? [] : [[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
-        components={inline ? inlineComponents : textComponents}
+        components={inline ? (links ? inlineLinkComponents : inlineComponents) : textComponents}
       >
         {source}
       </ReactMarkdown>
