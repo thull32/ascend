@@ -381,12 +381,17 @@ class Example:
                 return i
         return None
 
-    def nearest(self, block: list[str]) -> tuple[int, int]:
-        """(start, lines in common) of the window that shares most lines with `block`."""
+    def votes(self, block: list[str]) -> dict[int, int]:
+        """For each alignment (file line - block line), how many of the block's lines match there."""
         votes: dict[int, int] = {}
         for j, ln in enumerate(block):
             for i in self.index.get(ln.strip(), []):
                 votes[i - j] = votes.get(i - j, 0) + 1
+        return votes
+
+    def nearest(self, block: list[str]) -> tuple[int, int]:
+        """(start, lines in common) of the window that shares most lines with `block`."""
+        votes = self.votes(block)
         if not votes:
             return 0, 0
         start = max(votes, key=lambda s: (votes[s], -abs(s)))
@@ -413,9 +418,13 @@ def near_miss(block: Block, examples: list[Example]) -> list[str]:
         start, common = ex.nearest(norm)
         if common and (best is None or common > best[2]):
             best = (ex, start, common)
-    if best is None or best[2] * 2 < len(norm):
+    if best is None:
         return []
     ex, start, common = best
+    # Worth showing when half the block matches here, in one run or two (an elision).
+    top = sorted(ex.votes(norm).values(), reverse=True)[:2]
+    if sum(top) * 2 < len(norm):
+        return []
     lo, hi = max(start, 0), min(start + len(norm), len(ex.lines))
     window = ex.lines[lo:hi]
     dedented = textwrap.dedent("\n".join(window)).split("\n") if window else []
@@ -427,6 +436,11 @@ def near_miss(block: Block, examples: list[Example]) -> list[str]:
             out.append(f"  block:   {ln!r}")
             out.append(f"  example: {theirs!r}" if theirs is not None else "  example: (past the end of the file)")
             break
+    # Two runs of the block matching the file at different places: lines
+    # were left out (an elision comment), which an excerpt cannot do.
+    if any(n >= 2 for s, n in ex.votes(norm).items() if s != start):
+        out.append("parts of the block match the file at different places: an excerpt is consecutive lines,"
+                   " with nothing left out")
     return out
 
 

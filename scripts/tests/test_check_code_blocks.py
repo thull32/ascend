@@ -574,6 +574,12 @@ class Excerpts(unittest.TestCase):
         self.assertEqual(ex.matches(ccb.normalize(["if x {", "    y()", "", "    z()", "}"])), None)  # not tabs
         self.assertEqual(ex.matches(ccb.normalize(["\t\ty()", "\t\tz()"])), None)  # inner blank line kept
 
+    def test_near_miss_names_an_elision(self):
+        ex = self.example("a\nb\nc\nd\ne\nf\n")
+        block = ccb.Block(ccb.Lesson(pathlib.Path("x.md"), "t/m/x"), "go", "", 1, "a\nb\n// ...\ne\nf\n")
+        out = ccb.near_miss(block, [ex])
+        self.assertIn("an excerpt is consecutive lines, with nothing left out", out[-1])
+
     def test_nested_fences_in_special_blocks(self):
         lines = md(f"""
             {T}quiz
