@@ -470,3 +470,46 @@ describe("exercise prompt", () => {
     expectTypeset(screen.getByTestId("exercise"));
   });
 });
+
+// Hints, the title and the rules are short author Markdown (MarkdownText): inline code and links,
+// rendered inline so a hint stays one item of the numbered list.
+describe("exercise hints, title and rules", () => {
+  it("renders a hint's inline code and lesson link, and leaves a plain hint as written", () => {
+    const hints = ["Borrow with `store.get(&id)`; [async traits](/learn/rust/concurrency-and-async/async-traits-and-lifetimes) explains why.", "Row k has n - 2**k + 1 entries; a Vec<T> is fine."];
+    renderExercise(rustSpec({ hints }));
+    fireEvent.click(screen.getByRole("button", { name: "Hint 1 of 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hint 2 of 2" }));
+    const [first, second] = screen.getAllByTestId("hint");
+    expect(first!.querySelector("code")!.textContent).toBe("store.get(&id)");
+    const link = first!.querySelector("a")!;
+    expect(link.textContent).toBe("async traits");
+    expect(link.getAttribute("href")).toBe("/learn/rust/concurrency-and-async/async-traits-and-lifetimes");
+    expect(first!.textContent).toBe("1.Borrow with store.get(&id); async traits explains why.");
+    // Inline content only: no paragraph or block inside the list item.
+    expect(first!.querySelector("p, div, pre")).toBeNull();
+    expect(second!.textContent).toBe(`2.${hints[1]}`);
+    expect(second!.querySelector("code, a, em, strong")).toBeNull();
+  });
+
+  it("renders inline code in the title, the rules list and a broken rule's check", async () => {
+    const forbid = [{ pattern: "\\.clone\\(\\)", message: "No `.clone()`: borrow instead." }];
+    mocks.post.mockResolvedValue(
+      graded({
+        passed: false,
+        checks: [
+          { id: "lint", passed: true, message: "No warnings." },
+          { id: "forbid", passed: false, message: "Line 2: No `.clone()`: borrow instead." },
+        ],
+      }),
+    );
+    renderExercise(rustSpec({ title: "Fix it: move out of `&mut self`", forbid }));
+    const title = screen.getByRole("heading", { level: 3 });
+    expect(title.textContent).toBe("Exercise: Fix it: move out of &mut self");
+    expect(title.querySelector("code")!.textContent).toBe("&mut self");
+    expect(screen.getByTestId("forbid-rules").querySelector("li code")!.textContent).toBe(".clone()");
+    const results = await run();
+    const check = within(results).getAllByTestId("check-row")[1]!;
+    expect(check.querySelector("code")!.textContent).toBe(".clone()");
+    expect(check.textContent).toContain("Line 2: No .clone(): borrow instead.");
+  });
+});
