@@ -1,0 +1,3 @@
+# Clippy's configuration for every learner build. Jobs point CLIPPY_CONF_DIR
+# here, so clippy never reads a clippy.toml from a job directory's parents.
+# Empty: clippy's defaults.

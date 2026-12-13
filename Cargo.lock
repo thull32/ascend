@@ -368,6 +368,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ascend-builder"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "http-body-util",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "ascend-core"
 version = "0.1.0"
 dependencies = [

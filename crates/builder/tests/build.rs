@@ -1,0 +1,529 @@
+//! The builder against real toolchains. Needs `make builder` (or BUILDER_DIR);
+//! skipped when the workspace is absent unless BUILDER_REQUIRED is set, as
+//! it is in CI.
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use ascend_builder::{
+    BuildOutput, BuildRequest, Builder, Diagnostic, DiagnosticFile, Language, MAX_FILE_BYTES, Options, Severity,
+};
+
+fn dir() -> PathBuf {
+    std::env::var("BUILDER_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtimes/builder"))
+}
+
+fn builder_with(options: Options) -> Option<Builder> {
+    match Builder::load(&dir(), options) {
+        Ok(b) => Some(b),
+        Err(e) if std::env::var_os("BUILDER_REQUIRED").is_none() => {
+            eprintln!("skipping: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn builder() -> Option<Builder> {
+    builder_with(Options { slots: 8, ..Options::default() })
+}
+
+fn req(language: Language, source: &str, tests: &str) -> BuildRequest {
+    BuildRequest { language, source: source.into(), tests: tests.into(), lints: vec![] }
+}
+
+async fn build(b: &Builder, r: BuildRequest) -> BuildOutput {
+    let started = Instant::now();
+    let out = b.build(r).await.expect("build");
+    eprintln!("built in {} ms (wall {} ms)", out.elapsed_ms, started.elapsed().as_millis());
+    out
+}
+
+fn codes(out: &BuildOutput) -> Vec<&str> {
+    out.diagnostics.iter().filter_map(|d| d.code.as_deref()).collect()
+}
+
+fn errors(out: &BuildOutput) -> Vec<&Diagnostic> {
+    out.diagnostics.iter().filter(|d| d.severity == Severity::Error).collect()
+}
+
+/// A successful build: a wasm module and nothing to report.
+fn assert_clean(out: &BuildOutput) {
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+    let wasm = out.wasm.as_deref().expect("wasm");
+    assert!(wasm.starts_with(b"\0asm"), "not wasm");
+}
+
+/// No server path leaks into what the learner sees.
+fn assert_scrubbed(out: &BuildOutput) {
+    let dir = std::path::absolute(dir()).unwrap().to_string_lossy().into_owned();
+    for d in &out.diagnostics {
+        for text in [&d.rendered, &d.message] {
+            assert!(!text.contains(&dir) && !text.contains("/jobs/"), "server path in {text}");
+        }
+    }
+}
+
+// ---------- Rust ----------
+
+const RUST_ADD: &str = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+const RUST_ADD_TESTS: &str = "use exercise::*;\n\n#[test]\nfn adds() {\n    assert_eq!(add(2, 3), 5);\n}\n";
+
+#[tokio::test]
+async fn rust_passing_build_returns_wasm() {
+    let Some(b) = builder() else { return };
+    let out = build(&b, req(Language::Rust, RUST_ADD, RUST_ADD_TESTS)).await;
+    assert_clean(&out);
+    eprintln!("trivial Rust test binary: {} bytes", out.wasm.as_ref().unwrap().len());
+}
+
+#[tokio::test]
+async fn rust_compile_error_points_into_the_learners_file() {
+    let Some(b) = builder() else { return };
+    let source = "pub fn add(a: i32, b: i32) -> i32 {\n    a + c\n}\n";
+    let out = build(&b, req(Language::Rust, source, RUST_ADD_TESTS)).await;
+    assert!(out.wasm.is_none());
+    let e = errors(&out);
+    assert_eq!(e.len(), 1, "{e:#?}");
+    assert_eq!((e[0].file, e[0].line, e[0].column, e[0].end_column), (DiagnosticFile::Source, 2, 9, 10));
+    assert_eq!(e[0].code.as_deref(), Some("E0425"));
+    assert!(e[0].rendered.contains("--> src/lib.rs:2:9"), "{}", e[0].rendered);
+    assert!(!e[0].message.contains('\n'));
+    assert_scrubbed(&out);
+}
+
+#[tokio::test]
+async fn rust_warnings_and_clippy_defaults_come_back_with_codes() {
+    let Some(b) = builder() else { return };
+    let source = "pub fn sum(v: &[i32]) -> i32 {\n    let unused = 3;\n    let mut s = 0;\n    for i in 0..v.len() {\n        s += v[i];\n    }\n    s\n}\n";
+    let tests = "use exercise::*;\n#[test]\nfn sums() { assert_eq!(sum(&[1, 2]), 3); }\n";
+    let out = build(&b, req(Language::Rust, source, tests)).await;
+    assert!(out.wasm.is_some(), "warnings do not stop the build: {:#?}", out.diagnostics);
+    let unused = out.diagnostics.iter().find(|d| d.code.as_deref() == Some("unused_variables")).expect("unused");
+    assert_eq!(
+        (unused.severity, unused.file, unused.line, unused.column),
+        (Severity::Warning, DiagnosticFile::Source, 2, 9)
+    );
+    let range =
+        out.diagnostics.iter().find(|d| d.code.as_deref() == Some("clippy::needless_range_loop")).expect("clippy");
+    assert_eq!((range.severity, range.line), (Severity::Warning, 4));
+    assert_scrubbed(&out);
+}
+
+#[tokio::test]
+async fn rust_allow_attributes_cannot_silence_the_default_lints() {
+    let Some(b) = builder() else { return };
+    let source = "#![allow(unused, clippy::all)]\npub fn f() -> i32 {\n    let unused = 3;\n    1\n}\n";
+    let tests = "#[test]\nfn t() { assert_eq!(exercise::f(), 1); }\n";
+    let out = build(&b, req(Language::Rust, source, tests)).await;
+    assert!(codes(&out).contains(&"unused_variables"), "{:#?}", out.diagnostics);
+}
+
+#[tokio::test]
+async fn rust_extra_lints_fire_only_when_requested() {
+    let Some(b) = builder() else { return };
+    let source = "pub fn first(v: &[i32]) -> i32 {\n    *v.first().unwrap()\n}\n";
+    let tests = "#[test]\nfn t() { assert_eq!(exercise::first(&[4]), 4); }\n";
+    let plain = build(&b, req(Language::Rust, source, tests)).await;
+    assert_clean(&plain);
+    let mut strict = req(Language::Rust, source, tests);
+    strict.lints = vec!["clippy::unwrap_used".into()];
+    let strict = build(&b, strict).await;
+    let d = strict.diagnostics.iter().find(|d| d.code.as_deref() == Some("clippy::unwrap_used")).expect("lint");
+    assert_eq!((d.severity, d.file, d.line), (Severity::Warning, DiagnosticFile::Source, 2));
+    assert!(strict.wasm.is_some());
+
+    let mut bad = req(Language::Rust, source, tests);
+    bad.lints = vec!["-Dwarnings".into()];
+    let bad = build(&b, bad).await;
+    assert_eq!(errors(&bad)[0].file, DiagnosticFile::Tests);
+}
+
+#[tokio::test]
+async fn rust_test_file_errors_are_attributed_to_the_tests() {
+    let Some(b) = builder() else { return };
+    let tests = "use exercise::*;\n\n#[test]\nfn adds() {\n    assert_eq!(subtract(2, 3), 5);\n}\n";
+    let out = build(&b, req(Language::Rust, RUST_ADD, tests)).await;
+    assert!(out.wasm.is_none());
+    let e = errors(&out);
+    assert!(!e.is_empty() && e.iter().all(|d| d.file == DiagnosticFile::Tests), "{e:#?}");
+    assert_eq!(e[0].line, 5);
+    assert!(e[0].rendered.contains("tests/tests.rs:5"), "{}", e[0].rendered);
+}
+
+const RUST_AXUM: &str = r#"use axum::extract::Path;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Serialize;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("not found")]
+    NotFound,
+}
+
+#[derive(Serialize)]
+pub struct Greeting {
+    pub message: String,
+}
+
+pub async fn greet(Path(name): Path<String>) -> Json<Greeting> {
+    Json(Greeting { message: format!("hello, {name}") })
+}
+
+pub fn app() -> Router {
+    Router::new().route("/hello/{name}", get(greet))
+}
+"#;
+
+const RUST_AXUM_TESTS: &str = r#"use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use exercise::*;
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn greets() {
+    let response = app().oneshot(Request::get("/hello/ada").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["message"], "hello, ada");
+}
+
+#[tokio::test(start_paused = true)]
+async fn time_is_virtual() {
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+}
+"#;
+
+#[tokio::test]
+async fn rust_blessed_crates_resolve() {
+    let Some(b) = builder() else { return };
+    let out = build(&b, req(Language::Rust, RUST_AXUM, RUST_AXUM_TESTS)).await;
+    assert_clean(&out);
+    eprintln!("tokio+axum Rust test binary: {} bytes", out.wasm.as_ref().unwrap().len());
+}
+
+#[tokio::test]
+async fn rust_crates_outside_the_blessed_set_are_a_clean_error() {
+    let Some(b) = builder() else { return };
+    for source in [
+        "use rand::Rng;\npub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+        // A dependency of a blessed crate, not blessed itself.
+        "extern crate pin_project_lite;\npub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+    ] {
+        let out = build(&b, req(Language::Rust, source, RUST_ADD_TESTS)).await;
+        let e = errors(&out);
+        assert!(out.wasm.is_none() && !e.is_empty(), "{source}: {:#?}", out.diagnostics);
+        assert_eq!((e[0].file, e[0].line), (DiagnosticFile::Source, 1), "{e:#?}");
+        assert_scrubbed(&out);
+    }
+}
+
+#[tokio::test]
+async fn rust_cannot_read_the_builders_own_environment() {
+    let Some(b) = builder() else { return };
+    // Builder::load made this process non-dumpable, so its /proc files
+    // belong to root and the compiler cannot open them.
+    let source = format!("pub const ENV: &[u8] = include_bytes!(\"/proc/{}/environ\");\n", std::process::id());
+    let out = build(&b, req(Language::Rust, &source, RUST_ADD_TESTS)).await;
+    assert!(out.wasm.is_none(), "the builder's environment was readable");
+    assert_eq!(errors(&out)[0].line, 1, "{:#?}", out.diagnostics);
+}
+
+// ---------- Go ----------
+
+const GO_ADD: &str = "package exercise\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n";
+const GO_ADD_TESTS: &str = "package exercise\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n";
+
+#[tokio::test]
+async fn go_passing_build_returns_wasm() {
+    let Some(b) = builder() else { return };
+    let out = build(&b, req(Language::Go, GO_ADD, GO_ADD_TESTS)).await;
+    assert_clean(&out);
+    eprintln!("trivial Go test binary: {} bytes", out.wasm.as_ref().unwrap().len());
+}
+
+#[tokio::test]
+async fn go_compile_error_points_into_the_learners_file() {
+    let Some(b) = builder() else { return };
+    let source = "package exercise\n\nfunc Add(a, b int) int {\n\treturn a + c\n}\n";
+    let out = build(&b, req(Language::Go, source, GO_ADD_TESTS)).await;
+    assert!(out.wasm.is_none());
+    let e = errors(&out);
+    assert_eq!(e.len(), 1, "{e:#?}");
+    assert_eq!((e[0].file, e[0].line, e[0].column), (DiagnosticFile::Source, 4, 13));
+    assert_eq!(e[0].message, "undefined: c");
+    assert_eq!(e[0].rendered, "exercise.go:4:13: undefined: c");
+    assert_scrubbed(&out);
+}
+
+#[tokio::test]
+async fn go_vet_and_staticcheck_findings_are_warnings() {
+    let Some(b) = builder() else { return };
+    let source = "package exercise\n\nimport \"fmt\"\n\nfunc Add(a, b int) int {\n\tfmt.Printf(\"%d\\n\", \"x\")\n\ta = a\n\treturn a + b\n}\n";
+    let tests =
+        "package exercise\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Errorf(\"%d\", \"y\")\n}\n";
+    let out = build(&b, req(Language::Go, source, tests)).await;
+    assert!(out.wasm.is_some(), "warnings do not stop the build: {:#?}", out.diagnostics);
+    assert!(out.diagnostics.iter().all(|d| d.severity == Severity::Warning));
+    let vet: Vec<_> =
+        out.diagnostics.iter().filter(|d| d.code.as_deref() == Some("vet")).map(|d| (d.file, d.line)).collect();
+    assert!(vet.contains(&(DiagnosticFile::Source, 6)), "{:#?}", out.diagnostics);
+    assert!(vet.contains(&(DiagnosticFile::Source, 7)), "{:#?}", out.diagnostics);
+    // The test file's own problem is the author's.
+    assert!(vet.contains(&(DiagnosticFile::Tests, 6)), "{:#?}", out.diagnostics);
+    assert!(codes(&out).contains(&"SA4018"), "staticcheck: {:#?}", out.diagnostics);
+    assert_scrubbed(&out);
+}
+
+#[tokio::test]
+async fn go_extra_checks_fire_only_when_requested() {
+    let Some(b) = builder() else { return };
+    let source = "package exercise\n\nfunc Add_Numbers(a, b int) int {\n\treturn a + b\n}\n";
+    let tests = "package exercise\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add_Numbers(1, 1) != 2 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n";
+    let plain = build(&b, req(Language::Go, source, tests)).await;
+    assert!(!codes(&plain).contains(&"ST1003"), "{:#?}", plain.diagnostics);
+    let mut strict = req(Language::Go, source, tests);
+    strict.lints = vec!["ST1003".into()];
+    let strict = build(&b, strict).await;
+    let d = strict.diagnostics.iter().find(|d| d.code.as_deref() == Some("ST1003") && d.file == DiagnosticFile::Source);
+    assert_eq!(d.map(|d| d.line), Some(3), "{:#?}", strict.diagnostics);
+}
+
+#[tokio::test]
+async fn go_test_file_errors_are_attributed_to_the_tests() {
+    let Some(b) = builder() else { return };
+    let tests = "package exercise\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\t_ = Subtract(1, 2)\n}\n";
+    let out = build(&b, req(Language::Go, GO_ADD, tests)).await;
+    assert!(out.wasm.is_none());
+    let e = errors(&out);
+    assert_eq!(e.len(), 1, "{e:#?}");
+    assert_eq!((e[0].file, e[0].line, e[0].column), (DiagnosticFile::Tests, 6, 6));
+}
+
+#[tokio::test]
+async fn go_blessed_modules_resolve() {
+    let Some(b) = builder() else { return };
+    let source = r#"package exercise
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	"golang.org/x/sync/errgroup"
+)
+
+func Hello(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"message": "hello"})
+}
+
+func Squares(ctx context.Context, xs []int) ([]int, error) {
+	out := make([]int, len(xs))
+	g, _ := errgroup.WithContext(ctx)
+	for i, x := range xs {
+		g.Go(func() error {
+			out[i] = x * x
+			return nil
+		})
+	}
+	return out, g.Wait()
+}
+"#;
+    let tests = r#"package exercise_test
+
+import (
+	"context"
+	"net/http/httptest"
+	"testing"
+
+	"exercise"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+func TestHello(t *testing.T) {
+	rec := httptest.NewRecorder()
+	exercise.Hello(rec, httptest.NewRequest("GET", "/", nil))
+	if diff := cmp.Diff("{\"message\":\"hello\"}\n", rec.Body.String()); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
+func TestSquares(t *testing.T) {
+	got, err := exercise.Squares(context.Background(), []int{1, 2, 3})
+	if err != nil || !cmp.Equal(got, []int{1, 4, 9}) {
+		t.Fatal(got, err)
+	}
+}
+"#;
+    let out = build(&b, req(Language::Go, source, tests)).await;
+    assert_clean(&out);
+    eprintln!("net/http+errgroup+go-cmp Go test binary: {} bytes", out.wasm.as_ref().unwrap().len());
+}
+
+#[tokio::test]
+async fn go_modules_outside_the_blessed_set_are_a_clean_error() {
+    let Some(b) = builder() else { return };
+    let source = "package exercise\n\nimport \"github.com/pkg/errors\"\n\nfunc Add(a, b int) int {\n\t_ = errors.New(\"x\")\n\treturn a + b\n}\n";
+    let out = build(&b, req(Language::Go, source, GO_ADD_TESTS)).await;
+    let e = errors(&out);
+    assert!(out.wasm.is_none() && !e.is_empty(), "{:#?}", out.diagnostics);
+    assert_eq!((e[0].file, e[0].line), (DiagnosticFile::Source, 3), "{e:#?}");
+    assert_scrubbed(&out);
+}
+
+// ---------- Both ----------
+
+#[tokio::test]
+async fn oversized_files_are_an_error_diagnostic() {
+    let Some(b) = builder() else { return };
+    let big = format!("// {}\n", "x".repeat(MAX_FILE_BYTES));
+    for (language, tests) in [(Language::Rust, RUST_ADD_TESTS), (Language::Go, GO_ADD_TESTS)] {
+        let out = build(&b, req(language, &big, tests)).await;
+        assert!(out.wasm.is_none());
+        let e = errors(&out);
+        assert_eq!((e[0].file, e[0].code.as_deref()), (DiagnosticFile::Source, Some("too_large")));
+        let out = build(&b, req(language, "", &big)).await;
+        assert_eq!(errors(&out)[0].file, DiagnosticFile::Tests);
+    }
+}
+
+/// Processes whose working directory is a job directory that has been
+/// removed: what a toolchain process that outlived its job would look like.
+fn orphaned_toolchain_processes() -> Vec<String> {
+    let jobs = std::path::absolute(dir()).unwrap().join("jobs").to_string_lossy().into_owned();
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Ok(cwd) = std::fs::read_link(entry.path().join("cwd")) else { continue };
+        let cwd = cwd.to_string_lossy();
+        if cwd.starts_with(&jobs) && cwd.ends_with("(deleted)") {
+            let cmd = std::fs::read_to_string(entry.path().join("cmdline")).unwrap_or_default();
+            found.push(format!("{}: {}", entry.file_name().to_string_lossy(), cmd.replace('\0', " ")));
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_build_over_its_timeout_stops_and_leaves_no_process() {
+    let Some(b) = builder_with(Options { slots: 2, build_timeout: Duration::from_millis(60), ..Options::default() })
+    else {
+        return;
+    };
+    for (language, source, tests) in
+        [(Language::Rust, RUST_AXUM, RUST_AXUM_TESTS), (Language::Go, GO_ADD, GO_ADD_TESTS)]
+    {
+        let started = Instant::now();
+        let out = b.build(req(language, source, tests)).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "{language:?} took {:?}", started.elapsed());
+        assert!(out.wasm.is_none());
+        assert!(codes(&out).contains(&"build_timeout"), "{language:?}: {:#?}", out.diagnostics);
+        assert_eq!(errors(&out).last().unwrap().file, DiagnosticFile::Source);
+    }
+    let orphans = orphaned_toolchain_processes();
+    assert!(orphans.is_empty(), "toolchain processes outlived their job: {orphans:#?}");
+}
+
+#[tokio::test]
+async fn several_builds_at_once() {
+    let Some(b) = builder_with(Options { slots: 4, ..Options::default() }) else { return };
+    let started = Instant::now();
+    let jobs = (0..6).map(|i| {
+        let b = b.clone();
+        let r = if i % 2 == 0 {
+            req(Language::Rust, &format!("// variant {i}\n{RUST_ADD}"), RUST_ADD_TESTS)
+        } else {
+            req(Language::Go, &format!("// variant {i}\n{GO_ADD}"), GO_ADD_TESTS)
+        };
+        tokio::spawn(async move { b.build(r).await })
+    });
+    let outs: Vec<_> = futures_join(jobs.collect()).await;
+    for out in &outs {
+        let out = out.as_ref().expect("build");
+        assert_clean(out);
+    }
+    eprintln!("6 builds on 4 slots in {} ms", started.elapsed().as_millis());
+    assert_eq!(b.slots(), (0, 4));
+}
+
+async fn futures_join<T>(handles: Vec<tokio::task::JoinHandle<T>>) -> Vec<T> {
+    let mut out = Vec::new();
+    for h in handles {
+        out.push(h.await.unwrap());
+    }
+    out
+}
+
+#[tokio::test]
+async fn busy_when_no_slot_frees_up_in_time() {
+    let Some(b) = builder_with(Options { slots: 1, queue_timeout: Duration::from_millis(1), ..Options::default() })
+    else {
+        return;
+    };
+    let first = tokio::spawn({
+        let b = b.clone();
+        async move { b.build(req(Language::Rust, RUST_AXUM, RUST_AXUM_TESTS)).await }
+    });
+    // Wait until the first build holds the slot.
+    while b.slots().0 == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(matches!(b.build(req(Language::Go, GO_ADD, GO_ADD_TESTS)).await, Err(ascend_builder::BuildError::Busy)));
+    first.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn output_round_trips_as_json_with_base64_wasm() {
+    let Some(b) = builder() else { return };
+    let out = build(&b, req(Language::Rust, RUST_ADD, RUST_ADD_TESTS)).await;
+    let json = serde_json::to_value(&out).unwrap();
+    assert!(json["wasm"].as_str().is_some_and(|s| s.starts_with("AGFzbQ")), "base64 of \\0asm");
+    let back: BuildOutput = serde_json::from_value(json).unwrap();
+    assert_eq!(back, out);
+}
+
+// ---------- What the binary embeds ----------
+
+/// The grader shows learners what a failing test printed, panic locations
+/// included, so the binary must not carry server paths.
+fn assert_no_server_paths(wasm: &[u8]) {
+    let dir = std::fs::canonicalize(dir()).unwrap().to_string_lossy().into_owned();
+    let home = std::env::var("HOME").unwrap_or_default();
+    for needle in [dir.as_str(), "/jobs/", "cargo-home", "/registry/src/", home.as_str()] {
+        if needle.len() > 1 {
+            assert!(!contains(wasm, needle.as_bytes()), "the wasm contains {needle}");
+        }
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[tokio::test]
+async fn rust_binaries_carry_no_server_paths() {
+    let Some(b) = builder() else { return };
+    let source = format!("{RUST_AXUM}\npub fn boom() {{\n    panic!(\"boom\");\n}}\n");
+    let tests = format!("{RUST_AXUM_TESTS}\n#[test]\nfn panics() {{\n    exercise::boom();\n}}\n");
+    let out = build(&b, req(Language::Rust, &source, &tests)).await;
+    let wasm = out.wasm.expect("wasm");
+    assert_no_server_paths(&wasm);
+    assert!(contains(&wasm, b"src/lib.rs"), "panic locations name the learner's file");
+    assert!(contains(&wasm, b"tests/tests.rs"));
+}
+
+#[tokio::test]
+async fn go_binaries_carry_no_server_paths() {
+    let Some(b) = builder() else { return };
+    let source = "package exercise\n\nimport \"golang.org/x/sync/errgroup\"\n\nfunc Boom() error {\n\tvar g errgroup.Group\n\tg.Go(func() error { panic(\"boom\") })\n\treturn g.Wait()\n}\n";
+    let tests = "package exercise\n\nimport \"testing\"\n\nfunc TestBoom(t *testing.T) {\n\t_ = Boom()\n}\n";
+    let out = build(&b, req(Language::Go, source, tests)).await;
+    let wasm = out.wasm.expect("wasm");
+    assert_no_server_paths(&wasm);
+    assert!(contains(&wasm, b"exercise/exercise.go"), "trimmed to the module path");
+}

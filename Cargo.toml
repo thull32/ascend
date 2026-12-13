@@ -1,5 +1,8 @@
 [workspace]
-members = ["crates/core", "crates/api", "crates/grader", "migration"]
+members = ["crates/core", "crates/api", "crates/grader", "crates/builder", "migration"]
+# The builder's blessed-dependency template is its own workspace, built for
+# wasm32-wasip1 by scripts/builder-toolchains.sh.
+exclude = ["crates/builder/toolchain"]
 resolver = "3"
 
 [workspace.package]
@@ -80,6 +83,11 @@ eventsource-stream = "0.2"
 # component model, GC or threads, which learner programs never use.
 wasmtime = { version = "49", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation", "winch"] }
 wasmtime-wasi = { version = "49", default-features = false, features = ["p1"] }
+
+# --- code building ---
+# Process groups, resource limits and PR_SET_DUMPABLE for the toolchain
+# processes the builder runs, without `unsafe`.
+rustix = { version = "1", features = ["process"] }
 
 # --- caching ---
 
