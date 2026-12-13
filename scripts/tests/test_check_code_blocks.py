@@ -15,6 +15,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -445,7 +446,9 @@ class CheckCodeBlocks(unittest.TestCase):
             (repo / rel_path).write_text(text)
         (cls.tmp / "outside.rs").write_text("pub fn outside() {}\n")
         (repo / "link.rs").symlink_to(cls.tmp / "outside.rs")
-        cls.report = ccb.check(content, examples, cache, [], require=True, repo_root=repo)
+        # What the checker makes of blocks; which compiler versions it accepts
+        # is PinnedToolchains' business.
+        cls.report = ccb.check(content, examples, cache, [], require=True, repo_root=repo, require_pinned=False)
         cls.problems = {}
         for lesson in cls.report.lessons:
             cls.problems[lesson.path.name] = [
@@ -599,3 +602,69 @@ class Excerpts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PinnedToolchains(unittest.TestCase):
+    """Lesson code compiles with the Rust and Go learners' code is compiled
+    with in production (crates/builder/toolchain/rust-version, go-version)."""
+
+    def setUp(self) -> None:
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="code-blocks-pins-"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        fakes = {
+            "rustc": 'echo "rustc 0.0.1 (fake 2000-01-01)"',
+            # GOROOT is the fakes' parent, so its bin/go is this script.
+            "go": 'case "$1 $2" in "env GOVERSION") echo go0.1 ;; "env GOROOT") dirname "$(dirname "$0")" ;; *) exit 1 ;; esac',
+            # Never run: another version is not compiled with under --require.
+            "cargo": "echo ran >&2; exit 3",
+        }
+        for name, body in fakes.items():
+            (self.bin / name).write_text(f"#!/bin/sh\n{body}\n")
+            (self.bin / name).chmod(0o755)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_pinned_versions_are_a_version_each(self):
+        for name in ("rust-version", "go-version"):
+            self.assertRegex(ccb.pinned(name), r"^\d+\.\d+\.\d+$")
+
+    def test_without_rustup_the_cargo_on_path_is_used_and_versions_are_read(self):
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+            bin_dir = ccb.rust_bin(ccb.pinned("rust-version"))
+            self.assertEqual(bin_dir, self.bin)
+            rust = ccb.Rust(self.tmp / "cache", self.tmp, bin_dir)
+            self.assertTrue(rust.available())
+            self.assertEqual(rust.version(), "0.0.1")
+            self.assertEqual(rust.env["RUSTC"], str(self.bin / "rustc"))
+            self.assertEqual(ccb.Go(self.tmp / "cache", self.tmp).version(), "0.1")
+        self.assertIsNone(ccb.Rust(self.tmp / "cache", self.tmp, None).version())
+
+    def test_another_version_is_an_error_under_require_and_is_not_compiled_with(self):
+        content = self.tmp / "content" / "tracks"
+        module = content / "17-go" / "01-basics"
+        module.mkdir(parents=True)
+        (content / "17-go" / "track.md").write_text("---\nslug: go\ntitle: Go\nelective: true\n---\nGo.\n")
+        (module / "module.md").write_text("---\nslug: basics\ntitle: Basics\n---\nBasics.\n")
+        (module / "01-l.md").write_text(md(f"""
+            ---
+            slug: l
+            title: L
+            ---
+            {T}rust
+            pub fn f() {{}}
+            {T}
+
+            {T}go
+            package x
+
+            func F() {{}}
+            {T}
+            """))
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+            report = ccb.check(content, ROOT / "solutions" / "examples", self.tmp / "cache", [], require=True,
+                               repo_root=self.tmp)
+        problems = "\n".join(report.problems())
+        self.assertIn("rust is compiled with 0.0.1, not the pinned", problems)
+        self.assertIn("go is compiled with 0.1, not the pinned", problems)
+        self.assertIn("crates/builder/toolchain/rust-version", problems)
+        self.assertNotIn("ran", problems)

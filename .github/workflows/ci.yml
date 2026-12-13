@@ -42,18 +42,34 @@ jobs:
       REQUIRE_ALL_SOLUTIONS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Two Rusts. Stable, the default, for the repository's own fmt, clippy
+      # and tests (and the grader's test fixtures, compiled for wasm32-wasip1
+      # at test time). And the pinned one learners' code is compiled with in
+      # production (crates/builder/toolchain/rust-version, what the builder
+      # image installs): the builder's workspace, reference solutions, lesson
+      # code blocks and starters are checked with it, so CI and production
+      # agree when clippy changes a lint.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           # Pinned by SHA, the action cannot read the toolchain from its ref.
           toolchain: stable
           components: rustfmt, clippy
-          # Learners' Rust compiles to this target (the builder; the grader's tests).
           targets: wasm32-wasip1
-      # Learners' Go: the builder's workspace and the grader's test fixtures.
+      - name: Pinned learner toolchains
+        id: pinned
+        run: |
+          echo "rust=$(tr -d '[:space:]' < crates/builder/toolchain/rust-version)" >> "$GITHUB_OUTPUT"
+          echo "go=$(tr -d '[:space:]' < crates/builder/toolchain/go-version)" >> "$GITHUB_OUTPUT"
+      - name: Install the pinned Rust (beside stable, which stays the default)
+        run: >-
+          rustup toolchain install "${{ steps.pinned.outputs.rust }}" --profile minimal
+          -c clippy -c rustfmt -t wasm32-wasip1 --no-self-update
+      # The pinned Go (crates/builder/toolchain/go-version), the only Go:
+      # the builder's workspace, lesson code and the grader's test fixtures.
       # The module and build caches are keyed on the grader fixture's go.mod.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.x"
+          go-version: ${{ steps.pinned.outputs.go }}
           cache-dependency-path: crates/grader/tests/fixtures/go/go.mod
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The server embeds web/dist at compile time; a placeholder is enough for Rust CI.
@@ -76,13 +92,16 @@ jobs:
           bash scripts/grader-runtimes.sh runtimes/grader
           cargo run -q -p ascend-api -- --prepare-grader runtimes/grader
       # The builder's workspace: the blessed crates built for wasm32-wasip1,
-      # Go's caches warm, staticcheck (scripts/builder-toolchains.sh). It is
-      # only valid for the compilers that built it, so their versions are in
-      # the key; a change to the blessed set or the script restores the last
-      # workspace for these compilers and updates it (4 to 6 s, not 30).
+      # Go's caches warm, staticcheck (scripts/builder-toolchains.sh), with
+      # the pinned toolchains. It is only valid for the compilers that built
+      # it, so their versions are in the key; a change to the blessed set or
+      # the script restores the last workspace for these compilers and
+      # updates it (4 to 6 s, not 30).
       - name: Toolchain versions
         id: toolchains
-        run: echo "key=rust-$(rustc -V | cut -d' ' -f2)-$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+        run: >-
+          echo "key=rust-$(rustc +${{ steps.pinned.outputs.rust }} -V | cut -d' ' -f2)-$(go env GOVERSION)"
+          >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: builder
         with:
@@ -94,7 +113,7 @@ jobs:
         # Go leaves its module cache read-only; make it writable so the
         # directory can be deleted (or restored over) like any other.
         run: |
-          bash scripts/builder-toolchains.sh runtimes/builder
+          bash scripts/builder-toolchains.sh --require-pinned runtimes/builder
           chmod -R u+w runtimes/builder
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets
@@ -115,13 +134,17 @@ jobs:
       - run: pip install pyyaml
       # Starters, test files and reference solutions of the Rust and Go
       # exercises are rustfmt and gofmt clean, Go is tab-indented, and every
-      # such exercise has a solution (the tests above grade it).
+      # such exercise has a solution (the tests above grade it). rustfmt is
+      # the pinned toolchain's, like the rest of what learners see.
       - name: Program exercises (formatting, solutions)
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.pinned.outputs.rust }}
         run: python3 scripts/check_program_exercises.py --require
       # Every rust and go block in the language tracks' lessons (and quiz
-      # questions) compiles natively, or fails when marked `fails`, against
-      # solutions/examples/{rust,go} (content/LANGUAGE_GUIDE.md, "Code
-      # blocks"). Its cache holds the checker's own CARGO_HOME, Go module and
+      # questions) compiles natively with the pinned Rust and Go, or fails
+      # when marked `fails`, against solutions/examples/{rust,go}
+      # (content/LANGUAGE_GUIDE.md, "Code blocks"); --require makes another
+      # version an error. Its cache holds the checker's own CARGO_HOME, Go module and
       # build caches and generated projects: valid for these compilers, warm
       # for these lockfiles, and saved again when the lessons change. On a
       # miss the first run fetches from crates.io and proxy.golang.org.
