@@ -1012,7 +1012,7 @@ time_limit_ms: 3000
 - q: |-
     What happens when you build this?
 
-    ```rust
+    ```rust fails
     #[derive(Debug)]
     pub enum AppError {
         Parse(std::num::ParseIntError),

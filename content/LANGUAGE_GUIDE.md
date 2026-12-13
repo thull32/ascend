@@ -45,8 +45,8 @@ Every lesson follows the same arc. The section titles are yours; the order is no
 The general depth bar's "Interviewer follow-ups" and "What mid-level engineers get wrong" sections are
 not used in these tracks: "What a reviewer flags" and "Senior signals" carry that weight.
 
-Length is 2,500 to 4,500 words of prose (as `make minutes` counts them: tables included; code,
-exercise and quiz blocks excluded), and never above 5,000. If a lesson's outline line cannot be
+Length is 2,500 to 4,500 words of prose, counted the way `make minutes` counts (code, tables and the
+exercise and quiz blocks are left out), and never above 5,000. If a lesson's outline line cannot be
 covered in that without squeezing a mechanism into a sentence, cover fewer subtopics properly and say
 which one you left for a neighbour.
 
@@ -120,8 +120,15 @@ Books (name them, no link): *Programming Rust* (Blandy, Orendorff, Tindall), *Ru
 ## Code blocks
 
 Every `rust` and `go` block in a lesson is checked in CI (`scripts/check_code_blocks.py`), so that
-"compiles on the pinned toolchain" stays true after the lesson is written. A block passes in one of two
-ways:
+"compiles on the pinned toolchain" stays true after the lesson is written. That includes the code in
+quiz questions and their explanations: a "what does this print?" question whose program does not do
+what the answer says is the worst kind of error. (Exercise blocks are graded separately, by the real
+grader.) Blocks are compiled natively against the lesson manifests in `solutions/examples/rust/` and
+`solutions/examples/go/`, which are a superset of what exercises may use, so lesson code is written as
+a reader would write it on their own machine (`#[tokio::main]` on the default multi-threaded runtime, a
+real `TcpListener`). If a lesson needs a crate or module that is not in the manifest, add it there.
+
+A block passes in one of two ways:
 
 - **It compiles on its own**, with the blessed dependencies available. A Rust block is then one crate
   (edition 2024): a library, or a program if it has `fn main`. A Go block is one file and starts with

@@ -40,6 +40,7 @@
 //!
 //! `viz` blocks are opaque JSON passed straight to the frontend's visualiser
 //! registry (`web/src/viz`). The backend only validates that it parses.
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -47,6 +48,15 @@ use serde::{Deserialize, Serialize};
 
 use super::model::TestCase;
 
+/// An exercise, in one of two forms (never both):
+///
+/// - **Function** (`python`, `javascript`, `typescript`): `entry` names what
+///   the tests call and `tests` lists each call's arguments and expected
+///   value. The browser runs it first; the server's grader decides.
+/// - **Program** (`rust`, `go`): the learner edits one whole file, and
+///   `test_file` is compiled with it; the server builds and runs each test
+///   (see `services::programs`). `entry` is empty and `tests` is absent.
+///   `test_names` is derived from the test file when the content loads.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExerciseSpec {
@@ -55,14 +65,60 @@ pub struct ExerciseSpec {
     pub prompt: String,
     #[serde(default = "default_languages")]
     pub languages: Vec<String>,
+    #[serde(default)]
     pub entry: String,
     pub starter: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub tests: Vec<TestCase>,
+    /// Program form: the test file per language, shown read-only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub test_file: BTreeMap<String, String>,
+    /// Program form: each test file's tests in file order. Derived by the
+    /// loader; an author cannot set it.
+    #[serde(default, skip_deserializing, skip_serializing_if = "BTreeMap::is_empty")]
+    pub test_names: BTreeMap<String, Vec<String>>,
+    /// Program form: lints beyond the defaults for the learner's file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lints: Vec<String>,
+    /// Program form: what the learner's file (comments removed) must not match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid: Vec<ForbidRule>,
     #[serde(default)]
     pub hints: Vec<String>,
     #[serde(default = "default_time_limit")]
     pub time_limit_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForbidRule {
+    /// A regular expression (the `regex` crate's syntax).
+    pub pattern: String,
+    /// What to tell the learner when it matches.
+    pub message: String,
+}
+
+/// Languages of the function form.
+pub const FUNCTION_LANGUAGES: [&str; 3] = ["python", "javascript", "typescript"];
+/// Languages of the program form.
+pub const PROGRAM_LANGUAGES: [&str; 2] = ["rust", "go"];
+/// Program form: the per-test time limit's range, in ms.
+pub const PROGRAM_TIME_LIMIT_MS: std::ops::RangeInclusive<u32> = 100..=10_000;
+
+/// The builder's language for a program-form language name.
+pub fn program_language(name: &str) -> Option<ascend_builder::Language> {
+    match name {
+        "rust" => Some(ascend_builder::Language::Rust),
+        "go" => Some(ascend_builder::Language::Go),
+        _ => None,
+    }
+}
+
+impl ExerciseSpec {
+    /// Whether this is a program exercise (Rust, Go).
+    pub fn is_program(&self) -> bool {
+        !self.test_file.is_empty()
+    }
 }
 
 fn default_languages() -> Vec<String> {
@@ -143,9 +199,9 @@ pub fn extract(file: &str, body: &str) -> Result<Extracted, BlockError> {
         public.push_str(&body[last..whole.start()]);
         match kind {
             "exercise" => {
-                let spec: ExerciseSpec = serde_yaml_ng::from_str(inner)
+                let mut spec: ExerciseSpec = serde_yaml_ng::from_str(inner)
                     .map_err(|source| BlockError::Exercise { file: file.into(), source })?;
-                validate_exercise(file, &spec)?;
+                validate_exercise(file, &mut spec)?;
                 // Re-emit a normalised block so the frontend gets canonical JSON.
                 public.push_str("```exercise\n");
                 public.push_str(&serde_json::to_string(&spec).expect("serialisable"));
@@ -205,18 +261,123 @@ fn validate_quiz(file: &str, questions: &[QuizQuestion]) -> Result<(), BlockErro
     Ok(())
 }
 
-fn validate_exercise(file: &str, spec: &ExerciseSpec) -> Result<(), BlockError> {
-    let id = &spec.id;
-    if spec.entry.trim().is_empty() {
-        return Err(invalid(file, format!("exercise {id}: empty entry")));
+fn validate_exercise(file: &str, spec: &mut ExerciseSpec) -> Result<(), BlockError> {
+    let id = spec.id.clone();
+    let fail = |reason: String| invalid(file, format!("exercise {id}: {reason}"));
+    if spec.languages.is_empty() {
+        return Err(fail("no languages".into()));
     }
-    if spec.tests.is_empty() {
-        return Err(invalid(file, format!("exercise {id}: no tests")));
+    if let Some(l) = spec
+        .languages
+        .iter()
+        .find(|l| !FUNCTION_LANGUAGES.contains(&l.as_str()) && !PROGRAM_LANGUAGES.contains(&l.as_str()))
+    {
+        return Err(fail(format!(
+            "unknown language {l} (use {} or {})",
+            FUNCTION_LANGUAGES.join(", "),
+            PROGRAM_LANGUAGES.join(", ")
+        )));
+    }
+    let (program, function): (Vec<&String>, Vec<&String>) =
+        spec.languages.iter().partition(|l| PROGRAM_LANGUAGES.contains(&l.as_str()));
+    if let (Some(p), Some(f)) = (program.first(), function.first()) {
+        return Err(fail(format!(
+            "mixes {f} and {p}: an exercise is either the function form (python, javascript, typescript: `entry` and `tests`) or the program form (rust, go: `test_file`)"
+        )));
     }
     if let Some(lang) = spec.languages.iter().find(|l| !spec.starter.contains_key(*l)) {
-        return Err(invalid(file, format!("exercise {id}: language {lang} has no starter code")));
+        return Err(fail(format!("language {lang} has no starter code")));
     }
+    if program.is_empty() {
+        let extra = [
+            (!spec.test_file.is_empty(), "test_file"),
+            (!spec.lints.is_empty(), "lints"),
+            (!spec.forbid.is_empty(), "forbid"),
+        ];
+        if let Some((_, field)) = extra.iter().find(|(present, _)| *present) {
+            return Err(fail(format!(
+                "`{field}` belongs to the program form (rust, go), not to {}",
+                spec.languages.join(", ")
+            )));
+        }
+        if spec.entry.trim().is_empty() {
+            return Err(fail("empty entry".into()));
+        }
+        if spec.tests.is_empty() {
+            return Err(fail("no tests".into()));
+        }
+        return Ok(());
+    }
+    validate_program(spec).map_err(fail)
+}
+
+/// The program form, checked as far as it can be without a compiler (the
+/// reference solutions, graded in CI, check the rest).
+fn validate_program(spec: &mut ExerciseSpec) -> Result<(), String> {
+    if !spec.entry.trim().is_empty() || !spec.tests.is_empty() {
+        return Err("`entry` and `tests` belong to the function form; a rust or go exercise has a `test_file`".into());
+    }
+    if let Some(lang) = spec.test_file.keys().find(|l| !spec.languages.contains(l)) {
+        return Err(format!("`test_file` has {lang}, which is not in `languages`"));
+    }
+    if !PROGRAM_TIME_LIMIT_MS.contains(&spec.time_limit_ms) {
+        return Err(format!(
+            "time_limit_ms {} is outside {} to {}",
+            spec.time_limit_ms,
+            PROGRAM_TIME_LIMIT_MS.start(),
+            PROGRAM_TIME_LIMIT_MS.end()
+        ));
+    }
+    let mut names = BTreeMap::new();
+    for lang_name in &spec.languages {
+        let lang = program_language(lang_name).expect("a program language");
+        let tests = spec.test_file.get(lang_name).ok_or_else(|| format!("language {lang_name} has no test_file"))?;
+        let starter = &spec.starter[lang_name];
+        for (what, text) in [("starter", starter), ("test_file", tests)] {
+            if text.len() > ascend_builder::MAX_FILE_BYTES {
+                return Err(format!(
+                    "the {lang_name} {what} is {} KiB; the limit is {} KiB",
+                    text.len().div_ceil(1024),
+                    ascend_builder::MAX_FILE_BYTES / 1024
+                ));
+            }
+        }
+        let found = super::source::test_names(tests, lang).map_err(|e| format!("{lang_name} test_file: {e}"))?;
+        names.insert(lang_name.clone(), found);
+        if let Some(lint) = spec.lints.iter().find(|l| !valid_lint(lang, l)) {
+            return Err(match lang {
+                ascend_builder::Language::Rust => {
+                    format!("`{lint}` is not a Rust lint name (expected one like `clippy::unwrap_used`)")
+                }
+                ascend_builder::Language::Go => {
+                    format!("`{lint}` is not a staticcheck check id (expected one like `SA4006` or `ST1003`)")
+                }
+            });
+        }
+    }
+    for (i, rule) in spec.forbid.iter().enumerate() {
+        if rule.pattern.trim().is_empty() || rule.message.trim().is_empty() {
+            return Err(format!("forbid rule {} needs a pattern and a message", i + 1));
+        }
+        Regex::new(&rule.pattern).map_err(|e| format!("forbid rule {}: {e}", i + 1))?;
+    }
+    spec.test_names = names;
     Ok(())
+}
+
+/// Whether `name` looks like a lint the builder can apply: a rustc or
+/// clippy lint (`unused_results`, `clippy::unwrap_used`), or a staticcheck
+/// check id (`SA4006`, `ST1003`, `SA4*`). The builder checks the same shape
+/// and reports a mismatch as the exercise's fault, so it is refused here.
+fn valid_lint(lang: ascend_builder::Language, name: &str) -> bool {
+    static RUST_LINT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:[a-z][a-z0-9_]*::)?[a-z][a-z0-9_]*$").expect("static regex"));
+    static GO_CHECK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^-?[A-Z]{1,3}[0-9*]{1,5}$").expect("static regex"));
+    match lang {
+        ascend_builder::Language::Rust => RUST_LINT.is_match(name),
+        ascend_builder::Language::Go => GO_CHECK.is_match(name),
+    }
 }
 
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[([^\]]*)\]\([^)]*\)").expect("static regex"));
@@ -387,6 +548,119 @@ mod tests {
             Err(BlockError::Invalid { reason, .. }) => assert!(reason.contains("javascript"), "{reason}"),
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    /// A Rust program exercise, with `extra` YAML lines appended.
+    fn rust_exercise(extra: &str) -> String {
+        format!(
+            "```exercise\nid: wrap\ntitle: Wrap\nprompt: P\nlanguages: [rust]\nstarter:\n  rust: |\n    pub fn add(a: i32, b: i32) -> i32 {{ a - b }}\ntest_file:\n  rust: |\n    use exercise::*;\n\n    #[test]\n    fn adds() {{\n        assert_eq!(add(1, 2), 3);\n    }}\n\n    #[tokio::test]\n    async fn adds_zero() {{\n        assert_eq!(add(0, 0), 0);\n    }}\n{extra}```\n"
+        )
+    }
+
+    fn rejection(body: &str) -> String {
+        match extract("t.md", body) {
+            Err(BlockError::Invalid { file, reason }) => {
+                assert_eq!(file, "t.md");
+                reason
+            }
+            Err(BlockError::Exercise { source, .. }) => format!("yaml: {source}"),
+            other => panic!("expected a rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn program_exercises_load_with_their_test_names() {
+        let body = rust_exercise(
+            "lints: [clippy::unwrap_used]\nforbid:\n  - pattern: '\\.clone\\(\\)'\n    message: Borrow instead.\ntime_limit_ms: 2000\n",
+        );
+        let ex = extract("t.md", &body).unwrap();
+        let spec = &ex.exercises[0];
+        assert!(spec.is_program());
+        assert_eq!(spec.test_names["rust"], ["adds", "adds_zero"]);
+        let json_text = ex.public_body.trim_start_matches("```exercise\n").trim_end_matches("\n```\n");
+        let json: serde_json::Value = serde_json::from_str(json_text).unwrap();
+        assert_eq!(json["entry"], "");
+        assert_eq!(json["tests"], serde_json::json!([]));
+        assert_eq!(json["test_names"], serde_json::json!({"rust": ["adds", "adds_zero"]}));
+        assert!(json["test_file"]["rust"].as_str().unwrap().contains("fn adds()"));
+        assert_eq!(json["lints"], serde_json::json!(["clippy::unwrap_used"]));
+        assert_eq!(json["forbid"], serde_json::json!([{"pattern": "\\.clone\\(\\)", "message": "Borrow instead."}]));
+        assert_eq!(json["time_limit_ms"], 2000);
+
+        // Go, in a block scalar indented with spaces then tabs, as gofmt writes it.
+        let go = "```exercise\nid: g\ntitle: G\nprompt: P\nlanguages: [go]\nstarter:\n  go: |\n    package exercise\n\n    func Add(a, b int) int {\n    \treturn a - b\n    }\ntest_file:\n  go: |\n    package exercise\n\n    import \"testing\"\n\n    func TestAdd(t *testing.T) {\n    \tif got := Add(1, 2); got != 3 {\n    \t\tt.Errorf(\"Add(1, 2) = %d, want 3\", got)\n    \t}\n    }\nlints: [SA4006, ST1003]\n```\n";
+        let ex = extract("t.md", go).unwrap();
+        assert_eq!(ex.exercises[0].test_names["go"], ["TestAdd"]);
+        assert!(ex.exercises[0].starter["go"].contains("\treturn a - b"));
+    }
+
+    #[test]
+    fn function_exercises_keep_their_public_json() {
+        let body = "```exercise\nid: e1\ntitle: T\nprompt: P\nlanguages: [python]\nentry: f\nstarter:\n  python: 'def f(): pass'\ntests:\n  - args: [1]\n    expected: 2\n```\n";
+        let ex = extract("t.md", body).unwrap();
+        let json_text = ex.public_body.trim_start_matches("```exercise\n").trim_end_matches("\n```\n");
+        let json: serde_json::Value = serde_json::from_str(json_text).unwrap();
+        let keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["id", "title", "prompt", "languages", "entry", "starter", "tests", "hints", "time_limit_ms"]);
+        assert!(!ex.exercises[0].is_program());
+    }
+
+    #[test]
+    fn malformed_program_exercises_fail_the_build() {
+        let function = "entry: f\nstarter:\n  python: 'def f(): pass'\ntests:\n  - args: []\n    expected: 1\n";
+        let cases = [
+            (rust_exercise("entry: add\n"), "`entry` and `tests` belong to the function form"),
+            (rust_exercise("tests:\n  - args: []\n    expected: 1\n"), "`entry` and `tests` belong to the function form"),
+            (rust_exercise("lints: [Clippy::Nope]\n"), "not a Rust lint name"),
+            (rust_exercise("lints: ['-D warnings']\n"), "not a Rust lint name"),
+            (rust_exercise("forbid:\n  - pattern: '('\n    message: M\n"), "forbid rule 1"),
+            (rust_exercise("forbid:\n  - pattern: 'x'\n    message: ''\n"), "needs a pattern and a message"),
+            (rust_exercise("time_limit_ms: 50\n"), "time_limit_ms 50 is outside 100 to 10000"),
+            (rust_exercise("time_limit_ms: 60000\n"), "outside"),
+            (rust_exercise("test_names:\n  rust: [x]\n"), "yaml: unknown field `test_names`"),
+            (rust_exercise("forbid:\n  - pattern: x\n    message: M\n    extra: 1\n"), "yaml: "),
+            (
+                "```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: [rust]\nstarter:\n  rust: x\n```\n".into(),
+                "language rust has no test_file",
+            ),
+            (
+                "```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: [rust]\nstarter:\n  rust: x\ntest_file:\n  rust: 'fn helper() {}'\n```\n".into(),
+                "rust test_file: the test file has no tests",
+            ),
+            (
+                "```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: [rust]\nstarter:\n  rust: x\ntest_file:\n  rust: \"#[test]\\nfn t() {}\"\n  go: x\n```\n".into(),
+                "`test_file` has go, which is not in `languages`",
+            ),
+            (
+                "```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: [go]\nstarter:\n  go: x\ntest_file:\n  go: \"func TestA(t *testing.T) {}\\n\"\nlints: [clippy::unwrap_used]\n```\n".into(),
+                "not a staticcheck check id",
+            ),
+            (
+                format!("```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: [python, rust]\n{function}```\n"),
+                "mixes python and rust",
+            ),
+            (format!("```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: [cobol]\n{function}```\n"), "unknown language cobol"),
+            (format!("```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: []\n{function}```\n"), "no languages"),
+            (
+                format!("```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: [python]\n{function}lints: [x]\n```\n"),
+                "`lints` belongs to the program form",
+            ),
+            (
+                format!("```exercise\nid: e\ntitle: T\nprompt: P\nlanguages: [python]\n{function}test_file:\n  python: x\n```\n"),
+                "`test_file` belongs to the program form",
+            ),
+        ];
+        for (body, want) in cases {
+            let reason = rejection(&body);
+            assert!(reason.contains(want), "want {want:?}, got {reason:?}");
+            if !want.starts_with("yaml") {
+                assert!(reason.starts_with("exercise "), "names the exercise: {reason}");
+            }
+        }
+        // Each file at most 64 KiB.
+        let big = format!("    // {}\n", "x".repeat(70 << 10));
+        let body = rust_exercise("").replace("    pub fn add", &format!("{big}    pub fn add"));
+        assert!(rejection(&body).contains("the rust starter is 71 KiB; the limit is 64 KiB"), "{}", rejection(&body));
     }
 
     #[test]
