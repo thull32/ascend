@@ -60,11 +60,28 @@ prepared caches, `-trimpath`, and `go vet` plus staticcheck in parallel. Measure
 136 ms trivial and 254 ms with `net/http`, errgroup and go-cmp (5.2 and 11.6 to 13.9 MB). A build that
 fails returns in 15 to 60 ms.
 
-**Lints are part of the grade.** The learner's file is compiled with `--force-warn` for `clippy::all`,
-`unused` and `nonstandard_style` (so an `#![allow(...)]` in the file cannot silence them) plus any lints
-the exercise names; Go gets `go vet` and staticcheck's default checks. Any warning in the learner's file
-fails the `lint` check. A "make it idiomatic" exercise is one whose tests already pass and whose lints do
-not.
+**Lints are part of the grade.** The learner's file is compiled with `-W` for `clippy::all`, `unused`
+and `nonstandard_style` plus any lints the exercise names; Go gets `go vet` and staticcheck's default
+checks. Any warning in the learner's file fails the `lint` check. A "make it idiomatic" exercise is one
+whose tests already pass and whose lints do not.
+
+The learner's file may not switch the judge off, so every `allow` or `expect` attribute in it (outer or
+inner, with or without a reason, through `cfg_attr`, or built by the learner's own `macro_rules!`) is a
+warning of its own, `lint_silenced`, as is every staticcheck `//lint:ignore` and `//lint:file-ignore`
+directive (`go vet` has none; `//nolint` is golangci-lint's and neither tool reads it). The Rust ones come
+from the compiler, not a text search: a second, check-only run beside the build forbids the same lints
+(`-F`, plus `-F warnings`), so rustc reports each conflicting `allow` with its exact place (E0453, or
+`forbidden_lint_groups` for a group), and the builder keeps those in the learner's file reached only
+through macros defined there.
+
+The first version used `--force-warn` instead, which overrides every `allow`, including those a macro's
+author puts inside its expansion: `tokio::select!` binds each branch's pattern a second time under
+`#[allow(unused_variables)]`, so a correct `res = conn.read_buf(&mut buf) => match res? {..}` reported
+`unused variable: res`, which a learner could not fix. Telling those apart in the diagnostic was not
+possible: its span is the learner's own `res`, with no expansion recorded. With `-W` such `allow`s work as
+in any project. Code a learner's own `macro_rules!` generates is linted as clippy lints it anywhere:
+rustc's lints fire in it, while clippy skips most of its lints inside macro expansions (as `cargo clippy`
+does, and as before).
 
 **One fresh instance per test.** `wasm32-wasip1` is `panic=abort`: libtest cannot catch a failing
 assertion, so the first failure would end the process and every later test with it. The grader runs each
