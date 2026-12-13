@@ -20,7 +20,11 @@ import sys
 
 import yaml
 
-QUIZ = re.compile(r"(```quiz\n)(.*?)(```)", re.S)
+# Anchored like the content loader (crates/core/src/content/blocks.rs): the
+# block closes at a fence at the start of a line. A question may hold its own
+# fenced code, indented inside its YAML block scalar (content/LANGUAGE_GUIDE.md,
+# "Quizzes"), and that inner fence must not end the block.
+QUIZ = re.compile(r"(^```quiz\n)(.*?)(^```[ \t]*$)", re.S | re.M)
 
 
 def block_scalar(text: str, indent: str) -> str:
