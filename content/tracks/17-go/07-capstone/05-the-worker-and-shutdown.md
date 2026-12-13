@@ -111,7 +111,7 @@ It is the move the errgroup lesson warns about, an acquire inside the goroutine,
 
 ```text
 --- FAIL: TestConcurrencyIsBounded (0.17s)
-    worker_test.go:155: at most 12 jobs were held at once, want 3 (the concurrency)
+    worker_test.go:157: at most 12 jobs were held at once, want 3 (the concurrency)
 ```
 
 All twelve jobs were leased within the first few claims. In production, those queued behind the running ones run out their leases unheartbeated, and another worker takes them: one slow job turns a worker into a source of duplicate runs.
@@ -119,8 +119,8 @@ All twelve jobs were leased within the first few claims. In production, those qu
 ### A worker that does not drain
 
 ```text
--	jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
-+	jobCtx, cancelJobs := context.WithCancel(ctx)
+-	jobCtx, cancelJobs := context.WithCancelCause(context.WithoutCancel(ctx))
++	jobCtx, cancelJobs := context.WithCancelCause(ctx)
 ```
 
 This is the reflex "pass the context down", and it compiles, vets and runs every job to completion until the first SIGTERM. Then the jobs' context is cancelled with the claim loop's, every `sleep` returns at once, `process` sees the cancellation and reports nothing, and the worker exits 0, promptly:
@@ -130,7 +130,7 @@ FAIL: test_drains_running_jobs_and_claims_no_more (m4_worker.WorkerShutdownTest.
 …
 AssertionError: 'running' != 'succeeded'
 …
- : job member state; job: {'id': '01a26fae-5a0a-7893-a022-d02dc7799984', …, 'state': 'running', 'payload': {'ms': 1500, 'kind': 'sleep'}, …, 'lease_expires_at': '2026-12-13T13:54:17.020855Z', …, 'updated_at': '2026-12-13T13:53:47.020855Z'}
+ : job member state; job: {'id': '01a26ffc-e9d6-729e-b29c-57533a4491e6', …, 'state': 'running', 'payload': {'ms': 1500, 'kind': 'sleep'}, …, 'lease_expires_at': '2026-12-13T15:20:05.643015Z', …, 'updated_at': '2026-12-13T15:19:35.643015Z'}
 ```
 
 A clean exit status hides it. The two jobs sit leased for the full 30 seconds and then run again from the start elsewhere. Every deploy restarts every job in flight.
@@ -149,7 +149,7 @@ ERROR: test_finishes_in_flight_requests_and_refuses_new_connections (m4_worker.S
 …
 http.client.RemoteDisconnected: Remote end closed connection without response
 ----------------------------------------------------------------------
-Ran 1 test in 0.352s
+Ran 1 test in 0.367s
 ```
 
 The idle-shutdown and timeout tests still pass with this change: the listener is closed and the exit status is 0, which are the parts people check by hand. Only a request held in flight at the moment of the signal shows it, which is why the suite holds one behind its paused database proxy.
@@ -166,29 +166,39 @@ The idle-shutdown and timeout tests still pass with this change: the listener is
  			logger.Warn("heartbeat failed; retrying at the next tick", "error", err)
 ```
 
-Treating a 409 like a network blip is the natural first draft. The suite's lost-lease test passes it, three runs out of three, because the stolen job sleeps only three seconds: the echo that needs the slot waits for it and still finishes in time. The test took 3.05 s against 1.3 s for the reference, and that difference is the bug. Doing by hand what the suite does (freeze the worker with SIGSTOP past its 1-second lease, claim the job as `thief`, SIGCONT) and reading the worker's log shows the rest:
+Treating a 409 like a network blip is the natural first draft, and nothing about it fails until a lease is actually lost. The suite stages exactly that: it freezes the worker with SIGSTOP past its 1-second lease, claims the 30-second job as `thief`, sends SIGCONT, and then times how long the worker takes to free its only slot for the next job. Three runs out of three:
 
 ```text
-{"time":"…05:54:39.245…","level":"WARN","msg":"heartbeat failed; retrying at the next tick",…,"error":"409 lease_lost: the worker does not hold a …
+FAIL: test_gives_up_a_job_whose_lease_it_lost (m4_worker.HeartbeatTest.test_gives_up_a_job_whose_lease_it_lost)
+…
+AssertionError: 28.805455641999288 not less than 5 : the worker freed its slot 28.8s after its lease was lost: on a heartbeat answered 409 lease_lost it must cancel the job (SPEC.md, The worker)
+----------------------------------------------------------------------
+Ran 1 test in 30.055s
+```
+
+The reference passes the same test in 1.3 s. The 28.8 s is the rest of the stolen sleep: the worker kept running a job it no longer owned, and only when it ended did the slot come free. Doing the same by hand with a 3-second job and reading the worker's log shows what that looks like from inside:
+
+```text
+{"time":"…07:21:33.013…","level":"WARN","msg":"heartbeat failed; retrying at the next tick",…,"error":"409 lease_lost: the worker does not hold a …
 … four more of these, one every third of a second …
-{"time":"…05:54:40.778…","level":"INFO","msg":"job succeeded",…}
-{"time":"…05:54:40.806…","level":"WARN","msg":"reporting the outcome failed: the job is left to its lease",…,"error":"409 lease_lost: the worker …
+{"time":"…07:21:34.552…","level":"INFO","msg":"job succeeded",…}
+{"time":"…07:21:34.556…","level":"WARN","msg":"reporting the outcome failed: the job is left to its lease",…,"error":"409 lease_lost: the worker …
 ```
 
 The job ran to the end a second and a half after the server had handed it to `thief`, and the log says "job succeeded" for work the server had already given away. With a real second worker, that is the same job running twice at once. The reference cancels at the first refused heartbeat:
 
 ```text
-{"time":"…05:54:43.851…","level":"WARN","msg":"lease lost: cancelling the job",…}
-{"time":"…05:54:43.851…","level":"WARN","msg":"job cancelled",…,"cause":"lease lost"}
+{"time":"…07:21:37.543…","level":"WARN","msg":"lease lost: cancelling the job",…}
+{"time":"…07:21:37.543…","level":"WARN","msg":"job cancelled",…,"cause":"lease lost"}
 ```
 
-The reference's own unit test catches the trap where the suite does not, because its job sleeps for a minute:
+Notice what makes the check possible: a stolen job long enough that the difference between "cancelled at the first heartbeat" and "ran to the end" is measured in tens of seconds. An earlier version of the suite stole a 3-second job, and this trap passed it, because the echo behind the orphaned sleep still finished in time. The reference's unit test makes the same choice with a one-minute job, and fails the trap too:
 
 ```text
-    worker_test.go:210: job 01a26fae-9fb7-7125-92ee-2067cd631462 is queued, still not succeeded: …
+    worker_test.go:217: job 01a26ffe-8b4f-7360-aa1e-9c6efdfc10dc is queued, still not succeeded: …
 ```
 
-The suite is a floor. Your own tests decide how long a job is.
+When you write tests of your own for timing-dependent behaviour, size the work so that the wrong behaviour cannot hide inside the timeout.
 
 ## Build it first. Then come back.
 
@@ -301,7 +311,7 @@ return nil
 **Where you could choose differently: the second signal, and the readiness grace period.** Two things the concurrency-in-production lesson recommends are not in the reference. First, `main` defers the `stop` that `signal.NotifyContext` returned rather than calling it when the first signal arrives, so a second Ctrl-C during a drain is swallowed. Measured on the worker with a 20-second job, a three-second shutdown timeout, and two SIGINTs half a second apart:
 
 ```text
-exit 0 after 3.016071008 s
+exit 0 after 3.016428548 s
 …"msg":"draining: waiting for running jobs",…,"timeout":"3s"}
 …"msg":"drain timed out: cancelling running jobs, which are left to their leases",…}
 …"msg":"job cancelled",…,"cause":"the shutdown timeout ran out"}
@@ -344,7 +354,7 @@ Dropping a future cancels it at its next `.await`, whether or not its author tho
 - You treat `lease_lost` as "someone else owns this now" and stop the work, and you know that at-least-once delivery makes duplicates tolerable but not free.
 - You make every handler cancellable, because in Go cancellation only happens where the code looks for it.
 - You test shutdown with work in flight, since an idle process that exits 0 proves almost nothing.
-- You know where the suite stops (a short job hides a worker that outlives its lease) and write the test that goes further.
+- You size the work in a timing test so the wrong behaviour cannot hide inside the timeout: a stolen job that runs for seconds, not milliseconds.
 
 ## Check yourself
 
@@ -372,11 +382,11 @@ Dropping a future cancels it at its next `.await`, whether or not its author tho
     In the worker's `Run`, one line is changed. What happens when the worker gets SIGTERM with two long jobs running?
 
     ```text
-    -	jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
-    +	jobCtx, cancelJobs := context.WithCancel(ctx)
+    -	jobCtx, cancelJobs := context.WithCancelCause(context.WithoutCancel(ctx))
+    +	jobCtx, cancelJobs := context.WithCancelCause(ctx)
     ```
-  options: ["The jobs are cancelled at once, reported as failed, and retried", "The jobs finish, then the worker exits 0 within the timeout", "The worker waits for the full shutdown timeout, then exits 1", "The jobs are cancelled at once, left leased, and the worker exits 0"]
-  answer: 3
+  options: ["The jobs are cancelled at once, reported as failed, and retried", "The jobs are cancelled at once, left leased, and the worker exits 0", "The worker waits for the full shutdown timeout, then exits 1", "The jobs finish, then the worker exits 0 within the timeout"]
+  answer: 1
   explanation: >-
     jobCtx now inherits the signal's cancellation, so the handlers stop as soon as the claim loop does; process sees the cancellation and reports nothing, the drain finds every slot free, and the worker exits 0 promptly. The jobs stay running on the server until their leases expire and then run again from the start. The suite's drain test reports the job as running where it wants succeeded.
 - q: |-
@@ -392,13 +402,13 @@ Dropping a future cancels it at its next `.await`, whether or not its author tho
   options: ["A 503, since readiness failed before Shutdown was called", "A connection closed without any response at all", "A 500, since the handler's query is cancelled with the context", "A 200, since Shutdown waits up to the shutdown timeout"]
   answer: 1
   explanation: >-
-    shutdownCtx derives from a context that is already cancelled, so Shutdown closes the listener and returns the context's error at its first check instead of waiting. The code then closes every connection, and the in-flight request's client sees the connection drop (measured: RemoteDisconnected, 0.35 s into the test). Deriving the timeout from context.WithoutCancel(ctx), or from context.Background(), restores the wait.
+    shutdownCtx derives from a context that is already cancelled, so Shutdown closes the listener and returns the context's error at its first check instead of waiting. The code then closes every connection, and the in-flight request's client sees the connection drop (measured: RemoteDisconnected, under 0.4 s into the test). Deriving the timeout from context.WithoutCancel(ctx), or from context.Background(), restores the wait.
 - q: >-
     A worker treats a 409 `lease_lost` heartbeat like any other heartbeat failure: it logs and retries at the next tick. Which consequence should the review comment lead with?
   options: ["The heartbeat retries extend the stolen lease back to this worker", "The job is reported twice, so the server double-counts it", "The worker's log fills with warnings every third of a lease", "The job keeps running while another worker runs it too"]
   answer: 3
   explanation: >-
-    Once the lease is lost the server may have handed the job to someone else, so carrying on duplicates the work and its side effects; measured, the original worker ran the job to the end after it had been handed to another and logged "job succeeded" before its complete was refused with 409. The server refuses both the heartbeats and the report, so nothing is double-counted or re-leased; the warnings are a symptom, not the harm.
+    Once the lease is lost the server may have handed the job to someone else, so carrying on duplicates the work and its side effects; measured, the original worker ran the job to the end after it had been handed to another and logged "job succeeded" before its complete was refused with 409. The server refuses both the heartbeats and the report, so nothing is double-counted or re-leased; the warnings are a symptom, not the harm. The suite's lost-lease test fails such a worker because it also holds its slot: the next job waited 28.8 s.
 - q: >-
     A reviewer proposes replacing the worker's semaphore with `errgroup.WithContext` and `SetLimit(concurrency)`, calling `g.Go` for each claimed job. What is the strongest objection?
   options: ["errgroup cannot be used from a loop that runs until shutdown", "It bounds started jobs, not claims, and one error cancels all", "errgroup's goroutines cannot be joined during the drain", "SetLimit allocates a goroutine per job, which costs too much here"]

@@ -33,7 +33,7 @@ example.com/jobq/migrations.Apply(...)
 	/…/starter/migrations/migrations.go:21
 ```
 
-The reference passes all eight m3 tests in about ten seconds (10.5 s here: Go 1.27.5, pgx 5.13.0, Postgres 17.11 in Docker, on a 32-thread Ryzen 9 9950X3D under WSL2). Expect the build to take **six to ten hours** if milestone 2 is solid; that is an estimate, and most of it goes into the claim and into making the contract test fail for the right reasons.
+The reference passes all eight m3 tests in about ten seconds (9.5 s here: Go 1.27.5, pgx 5.13.0, Postgres 17.11 in Docker, on a 32-thread Ryzen 9 9950X3D under WSL2). Expect the build to take **six to ten hours** if milestone 2 is solid; that is an estimate, and most of it goes into the claim and into making the contract test fail for the right reasons.
 
 ## The decisions this milestone forces
 
@@ -78,10 +78,10 @@ Here is what the suite printed for one of the traps below:
 ```text
 FAIL: test_a_slow_claim_does_not_hold_up_another (m3_store.SkipLockedTest.test_a_slow_claim_does_not_hold_up_another)
 …
-AssertionError: 1.4899749169999268 not less than 0.35 : a claim took 1.49s while another server's claim held rows: claims must skip rows another claim has locked (FOR UPDATE SKIP LOCKED), not wait for them
+AssertionError: 1.4817744430001767 not less than 0.35 : a claim took 1.48s while another server's claim held rows: claims must skip rows another claim has locked (FOR UPDATE SKIP LOCKED), not wait for them
 ```
 
-Read it from the outside in. The test's class names the behaviour (`SkipLockedTest`); its comment in `m3_store.py` says how it is staged: two servers on one database, the slow one behind the suite's TCP proxy, which delays every reply from Postgres by half a second, so its claim transaction holds its row locks for a second or more while the fast server claims all along. The number is the worst latency the fast server saw (1.49 s) against a bound of 0.7 × 0.5 s. The sentence points at the spec's claim section, paragraph "Concurrency": a claim never waits for another claim's transaction. Every m3 failure message names a rule this way; find the rule before you touch the code.
+Read it from the outside in. The test's class names the behaviour (`SkipLockedTest`); its comment in `m3_store.py` says how it is staged: two servers on one database, the slow one behind the suite's TCP proxy, which delays every reply from Postgres by half a second, so its claim transaction holds its row locks for a second or more while the fast server claims all along. The number is the worst latency the fast server saw (1.48 s) against a bound of 0.7 × 0.5 s. The sentence points at the spec's claim section, paragraph "Concurrency": a claim never waits for another claim's transaction. Every m3 failure message names a rule this way; find the rule before you touch the code.
 
 ## The traps
 
@@ -105,18 +105,18 @@ $ diff -u reference/internal/pgstore/pgstore.go trap-nolock/internal/pgstore/pgs
 ```text
 $ go test -race ./internal/pgstore/
 --- FAIL: TestStore (0.02s)
-    --- FAIL: TestStore/ConcurrentClaims (0.39s)
-        storetest.go:314: round 0: job 01a26fa6-7d65-7d18-ab34-2f34f653c349 was handed out twice
-        storetest.go:314: round 0: job 01a26fa6-7d7d-73e3-ab04-34c742c04aa3 was handed out twice
+    --- FAIL: TestStore/ConcurrentClaims (0.73s)
+        storetest.go:318: round 0: job 01a26ff9-e0b9-7602-909d-e2184eb81250 was handed out twice
+        storetest.go:318: round 0: job 01a26ff9-e0de-7d0f-bab1-841c8494d462 was handed out twice
 …
 $ python3 -m unittest -v m3_store.ConcurrentClaimTest
 …
-AssertionError: 624 != 150 : no job is handed out twice
+AssertionError: 652 != 150 : no job is handed out twice
 …
-AssertionError: round 0: job 01a26fa6-9bed-7a35-a678-8772af6dd40e was handed to w0 and to w2: two claims must never return the same job
+AssertionError: round 0: job 01a26ff9-eaf4-762a-9ab7-c2b1d7a3fce9 was handed to w0 and to w1: two claims must never return the same job
 ```
 
-Ten claimers draining 150 jobs handed out 624. Trace it at READ COMMITTED with two claims, A and B, limit 2, jobs j1 to j4 queued:
+Ten claimers draining 150 jobs handed out 652 (624 on an earlier run: the number varies, never the verdict). Trace it at READ COMMITTED with two claims, A and B, limit 2, jobs j1 to j4 queued:
 
 | Step | A | B |
 |---|---|---|
@@ -133,14 +133,14 @@ The same line, with `FOR UPDATE` alone. This one passes the store contract and t
 
 ```text
 $ go test -race ./internal/pgstore/
-ok  	example.com/jobq/internal/pgstore	1.440s
+ok  	example.com/jobq/internal/pgstore	1.741s
 $ python3 -m unittest -v m3_store.ConcurrentClaimTest m3_store.SkipLockedTest
 test_claims_racing_to_drain_a_queue (…) ... ok
 test_concurrent_claims_never_share_and_never_wait (…) ... ok
 test_a_slow_claim_does_not_hold_up_another (…) ... FAIL
 ```
 
-with the failure quoted in the previous section. Postgres explains why the counts come out right. Its documentation of the locking clause says rows that matched as of the snapshot are locked but "will not be returned if they were updated after the snapshot and no longer satisfy the query conditions", and that with a `LIMIT`, "locking stops once enough rows have been returned to satisfy the limit". So B waits on j1, finds it running when A commits, drops it, and moves on down the order until it has its two. Correct jobs, serialised claims: every claim waits for the one before it, which on a healthy database lasts a millisecond and on a slow one lasts as long as the slowest transaction. Only a test that measures waiting can see it, which is why `SkipLockedTest` exists.
+with the failure quoted in the previous section. Postgres explains why the counts come out right. Its documentation of the locking clause says rows that matched as of the snapshot are locked but "will not be returned if they were updated after the snapshot and no longer satisfy the query conditions", and that with a `LIMIT`, "locking stops once enough rows have been returned to satisfy the limit". So B waits on j1, finds it running when A commits, drops it, and moves on down the order until it has its two. Correct jobs, serialised claims: every claim waits for the one before it, which on a healthy database lasts a millisecond and on a slow one lasts as long as the slowest transaction. Only a test that measures waiting can see it, which is why `SkipLockedTest` exists, and why the comment on `storetest`'s concurrent-claims test says it can see only what results show (no job shared, no claim short while enough are ready) and names `SkipLockedTest` as the check for waiting.
 
 ### Check, then insert
 
@@ -174,28 +174,28 @@ AssertionError: Lists differ: [201, 500, 500, 500, 500, 500, 500, 500, 500, 500,
 and the server's log has fifteen of these, one per loser:
 
 ```text
-{"time":"…","level":"ERROR","msg":"request failed","status":500,"error":"inserting a job: ERROR: duplicate key value violates unique constraint \"jobs_queue_idempotency_key_key\" (SQLSTATE 23505)","request_id":"1496193b-…"}
+{"time":"…","level":"ERROR","msg":"request failed","status":500,"error":"inserting a job: ERROR: duplicate key value violates unique constraint \"jobs_queue_idempotency_key_key\" (SQLSTATE 23505)","request_id":"18e356d1-…"}
 ```
 
-The unique index did its job: no duplicate job exists. The code did not handle the index saying no. Across five runs of both tests, nine of ten failed; the exception was the very first run against a cold pool, where opening connections spread the requests out. A race that hides on a cold start is the kind a manual test never sees.
+The unique index did its job: no duplicate job exists. The code did not handle the index saying no. Across five runs of both tests, nine of ten failed, on two separate days; each time the exception was the very first run against a cold pool, where opening connections spread the requests out. A race that hides on a cold start is the kind a manual test never sees.
 
 ### A deadline that never becomes a 503
 
 Two variants. In the first, `Get` keeps its timeout but wraps with `%v` instead of `%w`:
 
 ```text
-AssertionError: GET a job while the database hangs, with JOBQ_DB_TIMEOUT_MS=500: GET /v1/jobs/01a26fa7-ad92-7162-8326-30b1e882f590 answered 500, want 503. Body: {"error":{"code":"internal","message":"internal error"}}
+AssertionError: GET a job while the database hangs, with JOBQ_DB_TIMEOUT_MS=500: GET /v1/jobs/01a26ffa-b658-7086-9df9-936873f42d83 answered 500, want 503. Body: {"error":{"code":"internal","message":"internal error"}}
 ```
 
 The query gave up after 500 ms as it should, but `errors.Is(err, context.DeadlineExceeded)` in `writeError` saw only text. In the second, `Get` drops its `context.WithTimeout` and relies on the request's context, which has no deadline:
 
 ```text
-  File "/…/capstones/conformance/harness.py", line 95, in request
+  File "/…/capstones/conformance/harness.py", line 97, in request
     r = conn.getresponse()
 …
 TimeoutError: timed out
 ----------------------------------------------------------------------
-Ran 1 test in 16.928s
+Ran 1 test in 16.922s
 ```
 
 The request hung until the suite's own 15-second client timeout gave up on it. In production nobody gives up for you: the handler holds its pool connection, the next requests wait for connections, and one hung replica of Postgres becomes a full outage.
@@ -208,16 +208,18 @@ Where it does help is the memory store. A copy whose `Claim` releases its mutex 
 
 ```text
 WARNING: DATA RACE
-Write at 0x00c0003ac420 by goroutine 59:
+Write at 0x00c0003d2020 by goroutine 93:
   example.com/jobq/internal/job.(*Job).Claim()
       /…/internal/job/job.go:109 +0x244
   example.com/jobq/internal/memstore.(*Store).Claim()
       /…/internal/memstore/memstore.go:107 +0xaf7
 …
-Previous read at 0x00c0003ac420 by goroutine 58:
+Previous read at 0x00c0003d2020 by goroutine 89:
   example.com/jobq/internal/memstore.(*Store).Claim.func1()
-      /…/internal/memstore/memstore.go:105 +0x4d
+      /…/internal/memstore/memstore.go:105 +0xce
 ```
+
+Which earlier read it pairs with the write varies from run to run (the sort's comparison here; on other runs `LeaseExpired` in the scan): the detector reports the conflict it happened to see first.
 
 So both checks are needed: `-race` for the Go side of the seam, concurrent contract tests for the database side. [Sharing memory safely](/learn/go/concurrency/sharing-memory-safely) explains the mechanism: the detector sees only accesses that actually happened in Go code, ordered by Go's synchronisation.
 
@@ -377,7 +379,7 @@ A cancelled context makes pgx abandon the connection (its default `DeadlineConte
   options: ["A, because the UPDATE takes the row locks anyway", "D, because a single statement cannot race with itself", "B, because waiting for the lock prevents sharing", "C, because locked rows are passed over, not waited for"]
   answer: 3
   explanation: >-
-    A lets two transactions choose the same rows before either locks them; measured, 150 jobs were handed out 624 times. B never shares and returns full counts (locking continues past rows that stopped matching until the limit is met), but each claim waits for the one before it, which SkipLockedTest measures. D ignores the limit, so a claim of 5 takes every ready job on the queue. Only C chooses and locks in one step without waiting.
+    A lets two transactions choose the same rows before either locks them; measured, 150 jobs were handed out 624 and 652 times in two runs. B never shares and returns full counts (locking continues past rows that stopped matching until the limit is met), but each claim waits for the one before it, which SkipLockedTest measures. D ignores the limit, so a claim of 5 takes every ready job on the queue. Only C chooses and locks in one step without waiting.
 - q: |-
     A store implements idempotency keys like this, with a unique index on `(queue, idempotency_key)`. What does the suite's `test_one_key_one_body` (sixteen simultaneous identical requests) report?
 
