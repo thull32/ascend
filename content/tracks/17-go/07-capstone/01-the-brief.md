@@ -101,12 +101,11 @@ cd ascend && git sparse-checkout set capstones && cd ..
 mkdir jobq && cd jobq && git init -q
 cp -R ../ascend/capstones/go/starter/. .
 cp -R ../ascend/capstones/SPEC.md ../ascend/capstones/conformance ../ascend/capstones/docker-compose.yml .
-perl -pi -e 's|\.\./\.\./|./|g' Makefile
 echo '__pycache__/' >> .gitignore
 git add -A && git commit -qm "Start jobq from the Go starter"
 ```
 
-The `perl` line is there because the starter's `Makefile` expects the suite and the compose file two directories up, where they sit in Ascend's repository; in yours they sit beside it. It changes exactly three lines (a comment, `CONFORMANCE := ./conformance` and the `docker compose -f` path), and `git diff` will show you them if you want to check. The `.gitignore` line keeps the bytecode that Python writes into `conformance/` out of your commits. Keep the `ascend` clone: the reference lives in it, and you will read it after every milestone.
+Nothing needs editing. The starter's `Makefile` looks for `conformance/` and `docker-compose.yml` beside itself first, and only then two directories up, where they sit in Ascend's repository; `make CONFORMANCE=… COMPOSE_FILE=…` overrides either. The `.gitignore` line keeps the bytecode that Python writes into `conformance/` out of your commits. Keep the `ascend` clone: the reference lives in it, and you will read it after every milestone.
 
 Then start Postgres with `make db` (Postgres 17 on `127.0.0.1:5440`, user, password and database all `jobq`; nothing needs it until milestone 3) and check that the toolchain and the linters are happy with the starter as it is:
 
@@ -117,6 +116,7 @@ $ make help
   test         unit tests with the race detector; the Postgres store's too if JOBQ_TEST_DATABASE_URL is exported
   lint         gofmt, go vet and staticcheck
   …
+  db           start Postgres from docker-compose.yml
   conformance  run conformance milestone M (m2..m5) against the server `make run` started
   image        build the container image, tagged jobq-go
   clean        remove build output
@@ -125,7 +125,7 @@ go vet ./...
 go tool staticcheck ./...
 ```
 
-Staticcheck is pinned in `go.mod` as a tool, so `go tool staticcheck` needs no separate install and everyone on the project runs the same version. The starter passes `make lint` only because `staticcheck.conf` switches off three checks that unwritten code trips (unused helpers, and values that "are never used" after a call staticcheck knows always panics); delete that file when the last `TODO` is gone. And do not run `go mod tidy` yet: `go.mod` already requires every module the reference uses, and tidy would drop the ones your code does not import so far.
+Staticcheck is pinned in `go.mod` as a tool, so `go tool staticcheck` needs no separate install and everyone on the project runs the same version. The starter passes `make lint` only because `staticcheck.conf` switches off three checks that unwritten code trips (unused helpers, and values that "are never used" after a call staticcheck knows always panics); delete that file when the last `TODO` is gone. `go.mod` requires what the starter imports (pgx, go-cmp and staticcheck); when your code first imports `golang.org/x/sync` (milestone 4) or the Prometheus client (milestone 5), `go get` it as the build error tells you. The starter's `README.md` also has a table of the environment variables each milestone must read, because the suite starts your programs with them.
 
 ## First contact
 
@@ -138,7 +138,7 @@ $ cd ascend/capstones/go/reference
 $ make run
 go build -o bin/ ./cmd/...
 DATABASE_URL='postgres://…' JOBQ_ADDR='127.0.0.1:18500' JOBQ_BACKOFF_SCALE_MS=20 …/reference/bin/jobq
-{"time":"2026-12-13T05:45:31.851044447-08:00","level":"INFO","msg":"listening","addr":"127.0.0.1:18500"}
+{"time":"2026-12-13T07:14:46.598797586-08:00","level":"INFO","msg":"listening","addr":"127.0.0.1:18500"}
 ```
 
 ```text
@@ -149,16 +149,16 @@ test_retry_backs_off_exponentially (m2_http.BackoffTest.test_retry_backs_off_exp
 test_body_limit_is_64_kib (m2_http.BodyTest.test_body_limit_is_64_kib) ... ok
 …
 ----------------------------------------------------------------------
-Ran 52 tests in 2.955s
+Ran 52 tests in 3.000s
 
 OK
 ```
 
-The four milestone files, one after another against the same server, took 3.1 s (m2, 52 tests), 9.4 s (m3, 8 tests), 12.0 s (m4, 16 tests) and 1.7 s (m5, 9 tests): 85 tests in under half a minute, which is short enough to run after every change. Milestones 3 to 5 start servers and workers of their own (from the binaries in `bin/`, which `make conformance` builds first), stop them with signals, and put a TCP proxy between them and Postgres to make the database hang. A `SIGTERM` to the server you started yourself then gives the shutdown you will build in milestone 4:
+The four milestone files, one after another against the same server, took 3.2 s (m2, 52 tests), 9.6 s (m3, 8 tests), 12.0 s (m4, 16 tests) and 1.8 s (m5, 9 tests): 85 tests in under half a minute, which is short enough to run after every change. Milestones 3 to 5 start servers and workers of their own (from the binaries in `bin/`, which `make conformance` builds first), stop them with signals, and put a TCP proxy between them and Postgres to make the database hang. A `SIGTERM` to the server you started yourself then gives the shutdown you will build in milestone 4:
 
 ```text
-{"time":"2026-12-13T05:46:12.588835459-08:00","level":"INFO","msg":"shutting down","cause":"terminated signal received","timeout":"10s"}
-{"time":"2026-12-13T05:46:12.589196507-08:00","level":"INFO","msg":"stopped"}
+{"time":"2026-12-13T07:16:04.259411715-08:00","level":"INFO","msg":"shutting down","cause":"terminated signal received","timeout":"10s"}
+{"time":"2026-12-13T07:16:04.259468195-08:00","level":"INFO","msg":"stopped"}
 ```
 
 ### The starter: where you begin
@@ -171,7 +171,7 @@ $ go test ./internal/job/
     --- FAIL: TestNew/run_at_defaults_to_now (0.00s)
 panic: TODO(milestone 1): a queued job, created and updated now [recovered, repanicked]
 
-goroutine 20 [running]:
+goroutine 34 [running]:
 …
 example.com/jobq/internal/job.New(...)
 	…/jobq/internal/job/job.go:63
@@ -190,27 +190,46 @@ panic: TODO(milestone 2)
 
 goroutine 1 [running]:
 main.run(...)
-	…/jobq/cmd/jobq/main.go:32
+	…/jobq/cmd/jobq/main.go:33
 …
-make: *** [Makefile:36: run] Error 2
+make: *** [Makefile:40: run] Error 2
 ```
 
-And here is the output to learn to distrust. With no server, the suite does not fail; it skips:
+So the suite has nothing to talk to, and says so once, at module set-up, before any test runs:
 
 ```text
 $ make conformance M=m2
 …
-setUpClass (m2_http.BackoffTest) ... skipped 'no jobq server at JOBQ_URL=http://127.0.0.1:18500 (timed out); start one first (see README.md)'
-…
-setUpClass (m2_http.ValidationTest) ... skipped 'no jobq server at JOBQ_URL=http://127.0.0.1:18500 (timed out); start one first (see README.md)'
+setUpModule (m2_http) ... ERROR
+
+======================================================================
+ERROR: setUpModule (m2_http)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "…/jobq/conformance/harness.py", line 286, in setUpModule
+    raise AssertionError(_server_problem)
+AssertionError: no jobq server answers at JOBQ_URL=http://127.0.0.1:18500 (TimeoutError: timed out).
+The suite tests a running server: start yours first, with JOBQ_BACKOFF_SCALE_MS=20 (in your project, `make run` in another terminal), or set JOBQ_URL to where it listens. If it was started and is not listening, it may have exited at start-up: look at its output.
 
 ----------------------------------------------------------------------
-Ran 0 tests in 36.157s
+Ran 0 tests in 2.007s
 
-OK (skipped=12)
+FAILED (errors=1)
+make: *** [Makefile:49: conformance] Error 1
 ```
 
-`OK (skipped=12)` with `Ran 0 tests` means nothing was checked. (On this machine the connection attempt timed out after three seconds per test class; on most machines it is refused at once, and the message says so.) When you script the suite, look for the number of tests run, not only for `OK`.
+Read the one error, not the traceback: it names the URL it tried, what to start and where to look if the server died at start-up, as yours just did. (On this machine the connection timed out after two seconds; on most it is refused at once, and the message says so.) The run fails and `make` exits non-zero, so a script cannot mistake it for a pass.
+
+The suite does skip in one honest case. Tests that start servers of their own (milestones 3 to 5) need `JOBQ_SERVER_CMD`, `JOBQ_WORKER_CMD` or `DATABASE_URL`, and if you run a file by hand without them, they skip and the run ends with a summary per variable. Run against the reference with only `JOBQ_URL` set, `python3 -m unittest m3_store` printed `Ran 8 tests … OK (skipped=4)`, then:
+
+```text
+jobq conformance: tests were SKIPPED because these variables are not set:
+  DATABASE_URL, the Postgres URL for the servers the suite starts itself: needed by 4 tests, e.g. m3_store.DatabaseTimeoutTest.test_a_hung_database_is_503_within_the_timeout
+  JOBQ_SERVER_CMD, the command that starts your server, a built binary: needed by 4 tests, e.g. m3_store.DatabaseTimeoutTest.test_a_hung_database_is_503_within_the_timeout
+Set them to run those tests (see README.md); JOBQ_REQUIRE_ALL=1 makes a missing one fail.
+```
+
+Half of milestone 3 went unchecked behind an `OK`. With `JOBQ_REQUIRE_ALL=1` the same run is `FAILED (failures=4)`, each failure naming the variables it needs. `make conformance` sets all of them, so nothing skips there; set `JOBQ_REQUIRE_ALL=1` in any script or CI job that runs the suite another way.
 
 ## The five milestones
 
@@ -238,7 +257,7 @@ What you lose by reading first is the decision. Most of what this capstone teach
 
 For each milestone, and for the whole:
 
-- **The checks pass ten times in a row**, not once. A concurrency bug that fails one run in five is a bug. With your server running: `for i in $(seq 10); do make conformance M=m4 || break; done`. Against the reference, ten runs of m2 back to back took 35 seconds, every one `Ran 52 tests` and `OK`.
+- **The checks pass ten times in a row**, not once. A concurrency bug that fails one run in five is a bug. With your server running: `for i in $(seq 10); do make conformance M=m4 || break; done`. Against the reference, ten runs of m2 back to back took 33 seconds, every one `Ran 52 tests` and `OK`.
 - **The linters are clean at the strict setting**: `make lint` with `staticcheck.conf` deleted, and `make test`, which runs every test with `-race`. The reference is clean at both.
 - **A written note per milestone**, a paragraph or two in your repository: what you would change next time, which difference from the reference you kept and why, and anything you learnt that the lesson did not say. Milestone 5 adds a profiling note with one finding. Writing it is how a reviewer's comments become your own judgement, and it is the part of the capstone you could show someone.
 
@@ -251,18 +270,18 @@ The Rust track ends in the same service: the same `SPEC.md`, the same suite, the
 - You treat a written contract and an outside-in test suite as the definition of done, and you build the domain rules before the transport that exposes them.
 - You can say why a job queue on Postgres is a sound design for jobs that live with their data, and name where it stops: table churn and bloat, thousands of jobs a second per table, many independent consumers.
 - You know that at-least-once delivery is a property of the system, not a bug to fix in the queue, and you design handlers to be idempotent.
-- You read a passing test run for what it ran: `OK (skipped=12)` checked nothing.
+- You read a passing test run for what it ran: an `OK` with skips checked less than it says, so you make missing configuration a failure (`JOBQ_REQUIRE_ALL=1`) wherever a script runs the checks.
 - You compare your design with a reference difference by difference and keep the choices you can defend, rather than copying it or ignoring it.
 
 ## Check yourself
 
 ```quiz
 - q: >-
-    You script the conformance suite in CI and treat a zero exit status as success. On the first run CI is green, and the log ends with `Ran 0 tests in 36.157s` and `OK (skipped=12)`. What happened?
-  options: ["The suite ran against the reference, which it skips by design", "Every milestone-2 test passed, and twelve were skipped as not yet implemented", "The server was too slow, so the suite skipped twelve tests to stay within time", "The suite could not reach a server, skipped every class, and checked nothing"]
+    A CI job runs `python3 -m unittest m3_store` against your server with only `JOBQ_URL` set, and treats a zero exit status as success. It is green, and the log ends with `OK (skipped=4)` and a summary naming `DATABASE_URL` and `JOBQ_SERVER_CMD`. What should change?
+  options: ["Nothing: an exit status of zero means every check of the milestone passed", "Nothing: skipped tests are the ones that do not apply to this server", "Raise the suite's timeout, since tests skip when the server is slow", "Set the variables and `JOBQ_REQUIRE_ALL=1`: half the file did not run"]
   answer: 3
   explanation: >-
-    Each test class checks /healthz in setUpClass and raises SkipTest when nothing answers, and unittest reports a run where everything was skipped as OK. Ran 0 tests is the line that matters. A CI step should also check that the number of tests run is the number expected, or fail when anything is skipped.
+    Tests that start servers of their own skip when the command or the database URL is missing, and unittest counts a run with skips as OK. The summary says which variables are missing and how many tests need them; here four of m3's eight tests, including the hung-database and SKIP LOCKED checks, never ran. Set the variables, and set JOBQ_REQUIRE_ALL=1 so that a missing one fails the job; make conformance sets them all. A server that is not reachable is a different case: the suite fails at module set-up with one error.
 - q: >-
     A colleague reads GET /v1/jobs/{id} for a job whose worker crashed an hour ago. It still says `running`, with a `lease_expires_at` in the past. They file a bug: "expired jobs are never cleaned up". What is the right answer in review?
   options: ["It is a bug: GET should apply the expiry before answering, so it reads queued", "It is the contract: an expired job stays running until an operator cancels it", "It is the contract: the next claim on the queue takes the job back or buries it", "It is a bug: the server needs a background sweeper that expires leases every second"]
