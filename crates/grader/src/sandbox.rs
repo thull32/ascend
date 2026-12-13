@@ -32,7 +32,7 @@ fn strip_exports(module: &str) -> String {
 }
 
 /// Epoch ticks are how the engine interrupts a run that is out of time.
-const TICK: Duration = Duration::from_millis(10);
+pub(crate) const TICK: Duration = Duration::from_millis(10);
 /// Interpreter start-up on top of the per-case budget. CPython imports its
 /// standard library (about 0.1 s with precompiled bytecode); QuickJS starts
 /// in a few milliseconds.
@@ -46,18 +46,21 @@ const COMPARE_BUDGET: Duration = Duration::from_secs(5);
 /// Record separator that marks harness lines in stdout.
 const RS: char = '\u{1e}';
 
-struct Host {
-    wasi: WasiP1Ctx,
-    limits: StoreLimits,
+pub(crate) struct Host {
+    pub(crate) wasi: WasiP1Ctx,
+    pub(crate) limits: StoreLimits,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     engine: Engine,
     python: InstancePre<Host>,
     javascript: InstancePre<Host>,
     python_lib: PathBuf,
-    slots: Semaphore,
-    options: Options,
+    /// Compiled test binaries (Rust, Go) get their own engine and linker:
+    /// see [`crate::program`].
+    pub(crate) programs: crate::program::Programs,
+    pub(crate) slots: Semaphore,
+    pub(crate) options: Options,
     ticking: Arc<AtomicBool>,
 }
 
@@ -70,7 +73,7 @@ impl Drop for Inner {
 /// Grades code. Cheap to clone; clones share the compiled runtimes.
 #[derive(Clone)]
 pub struct Grader {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 fn engine() -> Result<Engine, GradeError> {
@@ -85,7 +88,7 @@ fn engine() -> Result<Engine, GradeError> {
     Engine::new(&config).map_err(internal)
 }
 
-fn internal(e: impl std::fmt::Display) -> GradeError {
+pub(crate) fn internal(e: impl std::fmt::Display) -> GradeError {
     GradeError::Internal(e.to_string())
 }
 
@@ -114,26 +117,32 @@ impl Grader {
         let python = compile(&python_wasm)?;
         let javascript = compile(&js_wasm)?;
 
-        // One thread advances the epoch for every store; a store whose
-        // deadline has passed traps at its next check.
+        let programs = crate::program::Programs::new()?;
+
+        // One thread advances the epoch for every store of both engines; a
+        // store whose deadline has passed traps at its next check.
         let ticking = Arc::new(AtomicBool::new(true));
         {
-            let (engine, ticking) = (engine.weak(), ticking.clone());
+            let engines = [engine.weak(), programs.engine.weak()];
+            let ticking = ticking.clone();
             std::thread::Builder::new()
                 .name("grader-epoch".into())
                 .spawn(move || {
                     while ticking.load(Ordering::Relaxed) {
                         std::thread::sleep(TICK);
-                        match engine.upgrade() {
-                            Some(e) => e.increment_epoch(),
-                            None => break,
+                        for engine in &engines {
+                            match engine.upgrade() {
+                                Some(e) => e.increment_epoch(),
+                                None => return,
+                            }
                         }
                     }
                 })
                 .map_err(internal)?;
         }
         let slots = Semaphore::new(options.slots.max(1));
-        Ok(Self { inner: Arc::new(Inner { engine, python, javascript, python_lib: lib, slots, options, ticking }) })
+        let inner = Inner { engine, python, javascript, python_lib: lib, programs, slots, options, ticking };
+        Ok(Self { inner: Arc::new(inner) })
     }
 
     /// Runs a job once a slot is free. Refuses with [`GradeError::Busy`] if
@@ -171,7 +180,7 @@ impl Grader {
 /// process. Each run gets its own thread instead (cheap next to a run).
 const THREAD_STACK: usize = 16 << 20;
 
-async fn on_own_thread<T: Send + 'static>(
+pub(crate) async fn on_own_thread<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, GradeError> + Send + 'static,
 ) -> Result<T, GradeError> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -332,7 +341,7 @@ fn parse(stdout: &[u8], n: usize) -> Parsed {
 }
 
 /// The last few lines of the interpreter's own error output.
-fn tail(stderr: &[u8]) -> String {
+pub(crate) fn tail(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(4)..].join("\n").chars().take(1000).collect()

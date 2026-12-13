@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ascend_core::services::grading::RemoteGrader;
-use ascend_grader::{Expected, GradeError, Grader, Job, Language, Options};
+use ascend_grader::{Expected, GradeError, Grader, Job, Language, Options, ProgramJob, TestHarness};
 use serde_json::json;
 
 fn grader(options: Options) -> Option<Grader> {
@@ -121,4 +121,112 @@ async fn a_replica_that_drops_the_request_is_retried_with_the_trace_context() {
     let seen = server.await.unwrap();
     assert_eq!(seen.len(), 2, "the dropped request was retried");
     assert!(seen[1].contains("traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-"), "{}", seen[1]);
+}
+
+/// A hand-assembled WASI module whose `_start` writes `stdout` and returns,
+/// padded with a custom section of `padding` bytes. Saves the service tests
+/// a toolchain; the real test binaries are covered in crates/grader.
+fn wasi_module(stdout: &str, padding: usize) -> Vec<u8> {
+    fn leb(mut n: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    fn section(id: u8, content: &[u8], out: &mut Vec<u8>) {
+        out.push(id);
+        leb(content.len(), out);
+        out.extend_from_slice(content);
+    }
+    fn name(n: &str, out: &mut Vec<u8>) {
+        leb(n.len(), out);
+        out.extend_from_slice(n.as_bytes());
+    }
+    let text = stdout.as_bytes();
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    section(1, &[2, 0x60, 0, 0, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f], &mut m);
+    let mut imports = vec![1];
+    name("wasi_snapshot_preview1", &mut imports);
+    name("fd_write", &mut imports);
+    imports.extend([0, 1]);
+    section(2, &imports, &mut m);
+    section(3, &[1, 0], &mut m);
+    section(5, &[1, 0, 1], &mut m);
+    let mut exports = vec![2];
+    name("_start", &mut exports);
+    exports.extend([0, 1]);
+    name("memory", &mut exports);
+    exports.extend([2, 0]);
+    section(7, &exports, &mut m);
+    // fd_write(1, iovs = 0, 1 iovec, nwritten = 8); drop the errno.
+    section(10, &[1, 13, 0, 0x41, 1, 0x41, 0, 0x41, 1, 0x41, 8, 0x10, 0, 0x1a, 0x0b], &mut m);
+    let len = u8::try_from(text.len()).unwrap();
+    let mut data = vec![2, 0, 0x41, 0, 0x0b, 8, 16, 0, 0, 0, len, 0, 0, 0, 0, 0x41, 16, 0x0b, len];
+    data.extend(text);
+    section(11, &data, &mut m);
+    if padding > 0 {
+        let mut custom = Vec::new();
+        name("padding", &mut custom);
+        custom.resize(custom.len() + padding, 0);
+        section(0, &custom, &mut m);
+    }
+    m
+}
+
+fn program(stdout: &str, padding: usize) -> ProgramJob {
+    ProgramJob {
+        harness: TestHarness::Libtest,
+        wasm: wasi_module(stdout, padding),
+        tests: vec!["t".into(), "u".into()],
+        time_limit: Duration::from_secs(1),
+    }
+}
+
+#[tokio::test]
+async fn the_api_runs_test_binaries_through_the_service() {
+    let Some(g) = grader(Options::default()) else { return };
+    let url = start(g).await;
+    let remote = RemoteGrader::new(&url, TOKEN.to_string().into()).unwrap();
+    let outcome = remote.run_program(program("test t ... ok\n", 0)).await.unwrap();
+    assert_eq!(outcome.load_error, None);
+    assert_eq!(outcome.tests.iter().map(|t| t.passed).collect::<Vec<_>>(), [true, false]);
+    assert_eq!(outcome.tests[1].output, "test t ... ok\n");
+    // Bigger than /grade's 4 MiB limit: /run takes modules up to 32 MiB.
+    let outcome = remote.run_program(program("test t ... ok\n", 12 << 20)).await.unwrap();
+    assert_eq!(outcome.load_error, None);
+    assert_eq!(outcome.tests.iter().map(|t| t.passed).collect::<Vec<_>>(), [true, false]);
+    // A refused module is an answer, not a failure.
+    let mut garbage = program("", 0);
+    garbage.wasm = b"not wasm".to_vec();
+    let outcome = remote.run_program(garbage).await.unwrap();
+    assert!(outcome.load_error.is_some_and(|e| e.contains("not a WebAssembly module")));
+}
+
+#[tokio::test]
+async fn run_refuses_callers_without_the_token_before_reading_the_body() {
+    let Some(g) = grader(Options::default()) else { return };
+    let url = start(g).await;
+    for token in ["wrong-token-wrong-token-wrong-token-xx", ""] {
+        let remote = RemoteGrader::new(&url, token.to_string().into()).unwrap();
+        match remote.run_program(program("test t ... ok\n", 0)).await {
+            Err(GradeError::Internal(e)) => assert!(e.contains("401"), "{e}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+    let client = reqwest::Client::new();
+    let r = client.post(format!("{url}/run")).body("{}").send().await.unwrap();
+    assert_eq!(r.status(), 401, "no Authorization header");
+    // A body over the limit is refused with the token, and not read without.
+    let huge = vec![b' '; 45 << 20];
+    let r = client.post(format!("{url}/run")).bearer_auth(TOKEN).body(huge.clone()).send().await.unwrap();
+    assert_eq!(r.status(), 413);
+    let r = client.post(format!("{url}/run")).body(huge).send().await;
+    assert!(r.map_or(true, |r| r.status() == 401), "an unauthorised body is refused, not read");
+    let r = client.post(format!("{url}/run")).bearer_auth(TOKEN).body("{\"harness\": \"cobol\"}").send().await.unwrap();
+    assert_eq!(r.status(), 422);
 }
