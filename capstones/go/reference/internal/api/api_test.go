@@ -155,6 +155,79 @@ func TestStoreFailures(t *testing.T) {
 	}
 }
 
+// panickingStore is a Store whose Get panics with value.
+type panickingStore struct {
+	api.Store
+	value any
+}
+
+func (s panickingStore) Get(context.Context, uuid.UUID) (job.Job, error) { panic(s.value) }
+
+func TestHandlerPanic(t *testing.T) {
+	const secret = "dial tcp 10.0.0.7:5432: an invariant broke"
+	srv, logs := newServerOn(t, panickingStore{value: secret})
+	resp, body := do(t, srv, "GET", "/v1/jobs/"+uuid.New().String(), "", "X-Request-Id", "req-panic")
+
+	if resp.StatusCode != http.StatusInternalServerError || errorCode(body) != "internal" {
+		t.Fatalf("GET with a panicking handler = %d %v, want 500 internal", resp.StatusCode, body)
+	}
+	if msg := fmt.Sprint(body); strings.Contains(msg, secret) {
+		t.Errorf("response %v leaks the panic value", msg)
+	}
+	if got := resp.Header.Get("X-Request-Id"); got != "req-panic" {
+		t.Errorf("X-Request-Id = %q, want req-panic", got)
+	}
+
+	var errorLines, access int
+	for line := range strings.Lines(logs.String()) {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", line, err)
+		}
+		if rec["request_id"] != "req-panic" {
+			t.Errorf("log line without the request id: %s", line)
+		}
+		switch {
+		case rec["level"] == "ERROR":
+			errorLines++
+			if e, _ := rec["error"].(string); !strings.Contains(e, secret) || !strings.Contains(e, "goroutine") {
+				t.Errorf("the error line lacks the panic value or the stack: %s", line)
+			}
+		case rec["msg"] == "request":
+			access++
+			if _, ok := rec["duration_ms"].(float64); !ok || rec["status"] != float64(500) {
+				t.Errorf("access log line = %s, want status 500 and a duration_ms", line)
+			}
+		}
+	}
+	if errorLines != 1 || access != 1 {
+		t.Errorf("logged %d error lines and %d access lines, want 1 of each:\n%s", errorLines, access, logs)
+	}
+
+	metrics, _ := do(t, srv, "GET", "/metrics", "")
+	text, err := io.ReadAll(metrics.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `jobq_http_requests_total{method="GET",route="/v1/jobs/{id}",status="500"} 1`; !bytes.Contains(text, []byte(want)) {
+		t.Errorf("/metrics lacks %s", want)
+	}
+}
+
+func TestHandlerPanicWithErrAbortHandler(t *testing.T) {
+	srv, logs := newServerOn(t, panickingStore{value: http.ErrAbortHandler})
+	defer func() {
+		if v := recover(); v != http.ErrAbortHandler {
+			t.Errorf("recovered %v, want http.ErrAbortHandler passed on to net/http", v)
+		}
+		if strings.Contains(logs.String(), `"level":"ERROR"`) {
+			t.Errorf("an abort the handler asked for is logged as an error:\n%s", logs)
+		}
+	}()
+	do(t, srv, "GET", "/v1/jobs/"+uuid.New().String(), "")
+	t.Error("the request returned, want the http.ErrAbortHandler panic passed on")
+}
+
 func TestReadyz(t *testing.T) {
 	tests := []struct {
 		name       string

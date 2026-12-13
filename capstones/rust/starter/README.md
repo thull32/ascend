@@ -110,7 +110,10 @@ test and a profile.
 
 - `src/config.rs`: both programs' configuration, validated at start-up.
 - `src/telemetry.rs` and the rest of `src/api/observe.rs`: JSON logs with request ids, access logs,
-  5xx logged once at level error.
+  5xx logged once at level error. A handler's panic is one of those 5xx: add a panic net to the
+  router (`tower_http::catch_panic::CatchPanicLayer`, inside `observe` so that it still sees the
+  request) that answers 500 `internal`, and have the panic logged once, with its location and
+  backtrace, under the request's id.
 - `src/api/metrics.rs` and `GET /metrics`.
 - `Dockerfile`: already written; check that `make image` builds and runs.
 - A load test (`../../conformance/`'s load generator, or your own) and a profile of the server under

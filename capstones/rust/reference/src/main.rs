@@ -26,6 +26,7 @@ const POOL_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 async fn main() -> anyhow::Result<()> {
     let config = ServerConfig::from_env().context("invalid configuration")?;
     telemetry::init(config.log_level);
+    telemetry::install_panic_hook();
     let signalled = shutdown::signalled().context("installing signal handlers")?;
 
     let store_config = PgStoreConfig {
