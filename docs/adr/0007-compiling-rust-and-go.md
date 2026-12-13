@@ -127,8 +127,11 @@ prepared directory (`BUILDER_DIR`, default `runtimes/builder`). With neither, Ru
 ## Consequences
 
 - **What the sandbox cannot do.** Tests run with no OS threads (`std::thread::spawn` fails at run time;
-  Go has one processor), no sockets, no files, no environment and no subprocesses, so there is no Go race
-  detector and no multi-threaded Tokio runtime. Only the blessed dependencies exist. Lessons teach threads,
+  Go has one processor), no real sockets, no files, no environment and no subprocesses, so there is no Go
+  race detector and no multi-threaded Tokio runtime. Go's `net` on `wasip1` is an in-process fake network
+  (`net/net_fake.go`), so `httptest.NewServer` with a real client works between a test's goroutines and
+  nothing outside the process is reachable (`crates/core/tests/sandbox_network.rs` pins this); Rust's
+  `std::net` reports "operation not supported". Only the blessed dependencies exist. Lessons teach threads,
   the race detector, sockets and databases in prose with measured output; each track's capstone, built on
   the learner's own machine (a Tokio, axum and Postgres service for Rust), is where they are practised.
 - **Forgery.** The verdict is the test framework's, and the framework runs inside the learner's binary.
