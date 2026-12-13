@@ -45,7 +45,8 @@ Every lesson follows the same arc. The section titles are yours; the order is no
 The general depth bar's "Interviewer follow-ups" and "What mid-level engineers get wrong" sections are
 not used in these tracks: "What a reviewer flags" and "Senior signals" carry that weight.
 
-Length is 2,500 to 4,500 words of prose, and never above 5,000. If a lesson's outline line cannot be
+Length is 2,500 to 4,500 words of prose (as `make minutes` counts them: tables included; code,
+exercise and quiz blocks excluded), and never above 5,000. If a lesson's outline line cannot be
 covered in that without squeezing a mechanism into a sentence, cover fewer subtopics properly and say
 which one you left for a neighbour.
 
@@ -118,23 +119,33 @@ Books (name them, no link): *Programming Rust* (Blandy, Orendorff, Tindall), *Ru
 
 ## Code blocks
 
-Every `rust` and `go` block in a lesson is compiled in CI (`scripts/check_code_blocks.py`), so that
-"compiles on the pinned toolchain" stays true after the lesson is written. Words after the language in
-the fence's info string say how:
+Every `rust` and `go` block in a lesson is checked in CI (`scripts/check_code_blocks.py`), so that
+"compiles on the pinned toolchain" stays true after the lesson is written. A block passes in one of two
+ways:
 
-- ```` ```rust ```` and ```` ```go ```` — the block must compile, on its own, with the blessed
-  dependencies available. A Rust block is one crate (edition 2024): a library, or a program if it has
-  `fn main`. A Go block is one file and starts with its `package` clause. Write blocks as complete
-  files, with their `use` lines or imports: the reader can paste them, and nothing is implied.
-- ```` ```rust fails ```` and ```` ```go fails ```` — the block must *not* compile. Follow it with the
-  compiler's real output in a `text` block.
-- ```` ```rust fragment ```` and ```` ```go fragment ```` — a few lines lifted out of a program that
-  appears elsewhere in the lesson, not compiled. Keep these rare; a lesson that is mostly fragments has
-  not been compiled.
+- **It compiles on its own**, with the blessed dependencies available. A Rust block is then one crate
+  (edition 2024): a library, or a program if it has `fn main`. A Go block is one file and starts with
+  its `package` clause. Prefer this when the block is short enough to be a whole file: the reader can
+  paste it and nothing is implied.
+- **It is an excerpt of a complete example file.** Put the whole program in
+  `solutions/examples/<lesson-slug>/<name>.rs` or `.go` (one file is one program: a Rust crate, or a
+  single-file Go package), and show the part that matters in the lesson. The block must appear in one
+  of that lesson's example files exactly, as consecutive lines (a common leading indent may be removed).
+  The example files are compiled; the excerpt is checked against them. This is the normal form for Go,
+  where the package clause, imports and supporting types would bury the three lines the paragraph is
+  about, and for any Rust example too long to repeat.
+
+Words after the language in the fence's info string change the check:
+
+- ```` ```rust fails ```` and ```` ```go fails ```` — the block must *not* compile (on its own, or as
+  an excerpt of an example file named `<name>.fails.rs` or `<name>.fails.go`, which must not compile).
+  Follow it with the compiler's real output in a `text` block.
+- ```` ```rust fragment ```` and ```` ```go fragment ```` — not checked. For a line or two quoted inside
+  an argument (`defer t.Stop()`), never for code the reader is meant to learn from. Keep these rare.
 
 Warnings do not fail a block (teaching code often has an unused variable), but do not show code a
 linter would flag unless that is the point being made. Output goes in a `text` block directly after
-the program that printed it.
+the program that printed it, and is what the program really printed.
 
 ## Exercises: real compilers, real tests
 
@@ -189,7 +200,8 @@ Fields that differ from the Python and JavaScript form:
   and `clippy::all` for Rust, `go vet` and staticcheck's default checks for Go. Add a lint by name when
   it is the point of the exercise (`clippy::unwrap_used`, `clippy::clone_on_ref_ptr`).
 - `forbid` (optional) is a list of `{pattern, message}`: a regular expression matched against the
-  learner's file with comments removed, and what to tell them when it matches. Use it for a constraint no
+  learner's file with comments removed (string literals are kept as written, so a rule can match an
+  import path such as `"sync/atomic"`), and what to tell them when it matches. Use it for a constraint no
   lint expresses ("without `.clone()`", "without `panic`"). Keep patterns narrow; a learner should never
   trip one by accident.
 - `time_limit_ms` is per test (default 3000).
@@ -215,6 +227,9 @@ Designing the gate for "Make it idiomatic":
   `manual_let_else`, `needless_pass_by_value`, `redundant_clone`, `map_err_ignore`,
   `clone_on_ref_ptr`); for Go, staticcheck checks that are off by default (the `ST1xxx` style checks).
   Confirm each lint fires on the starter and is quiet on the solution.
+- Where no lint describes the idiom (most of Go's concurrency conventions), the judge is a `forbid`
+  rule plus a behavioural test that closes the obvious workaround: forbid `time.Sleep` polling, and
+  also test that `Close` returns promptly, so a ticker polling a flag fails too.
 - Then try to beat your own gate with the laziest edit that would satisfy it (replace every `unwrap`
   with `expect("checked above")`, wrap the loop in a helper). If that passes, the gate is not the
   idiom: add a `forbid` rule for the shape that must go, or a test that only the idiomatic version
@@ -235,9 +250,11 @@ Designing the gate for "Make it idiomatic":
 - **A fixed solution must be warning-free.** Check the reference solution under the default lints plus
   the exercise's `lints`. Do not leave unrelated warnings in a starter (an unused import, a dead
   parameter) unless removing them is part of the task.
-- **Formatted.** Starters, test files and solutions are `rustfmt` and `gofmt` clean. Go is indented with
-  tabs: inside a YAML block scalar that is the block's spaces followed by real tab characters. Make sure
-  your editor does not turn them into spaces.
+- **Formatted.** Starters, test files and solutions are `rustfmt` and `gofmt` clean
+  (`scripts/check_program_exercises.py` checks it). Go is indented with tabs: inside a YAML block scalar
+  that is the block's spaces followed by real tab characters. Make sure your editor does not turn them
+  into spaces. A starter that is deliberately not valid syntax cannot be formatted: opt it out with a
+  top-level YAML comment in the exercise block, `# starter-unformatted: <reason>`.
 - **Only the blessed dependencies.** Rust: `tokio` (features `rt`, `macros`, `sync`, `time`,
   `test-util`, `io-util`), `axum` (`json`, `query`; no server), `tower` (`util`), `http-body-util`,
   `serde` (`derive`), `serde_json`, `thiserror`, `anyhow`, `futures`, `bytes`, `itertools`. Go: the
@@ -252,8 +269,14 @@ Designing the gate for "Make it idiomatic":
     is no race detector. Test handlers with `httptest.NewRecorder`, not `httptest.NewServer`. No
     `t.TempDir`, no `os.Getenv`.
   - Each test runs in a fresh process, so tests cannot share state, and a test that deadlocks or loops
-    only fails itself.
-  - Keep real sleeping short (tens of milliseconds in total per test).
+    only fails itself. The learner sees everything a failing test printed.
+  - There is one processor. A data race that is flaky on a laptop is deterministic here: it either
+    always shows or never does. That makes ordering bugs good "Fix it" material, and it means a test
+    cannot rely on true parallelism to expose anything.
+  - Time: do not sleep for real. Go tests that involve time or leaked goroutines run inside a
+    `testing/synctest` bubble (stable since Go 1.25, works here): time is simulated, `synctest.Wait`
+    settles every goroutine, and a goroutine still blocked when the bubble ends fails the test with a
+    dump of where it is parked. Rust tests use `#[tokio::test(start_paused = true)]`.
   Teach threads, the race detector, sockets and databases in prose with measured output, and leave
   hands-on practice with them to the track's capstone, which runs on the learner's machine.
 
