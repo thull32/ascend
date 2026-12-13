@@ -89,7 +89,7 @@ trap 'stop_server >/dev/null 2>&1' EXIT
 
 run_suite() { # run_suite MODULE SERVER_CMD WORKER_CMD DB_URL
 	(cd "$HERE/conformance" && JOBQ_URL="http://127.0.0.1:$PORT" JOBQ_BACKOFF_SCALE_MS=20 DATABASE_URL="$4" \
-		JOBQ_SERVER_CMD="$2" JOBQ_WORKER_CMD="$3" python3 -m unittest -v "$1")
+		JOBQ_SERVER_CMD="$2" JOBQ_WORKER_CMD="$3" JOBQ_REQUIRE_ALL=1 python3 -m unittest -v "$1")
 }
 
 # conformance LANG SERVER_CMD WORKER_CMD DB_URL: the shared part, the same for every language.

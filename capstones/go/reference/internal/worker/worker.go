@@ -47,9 +47,13 @@ func New(cfg Config, httpClient *http.Client, logger *slog.Logger) *Worker {
 	}
 }
 
-// errLeaseLost is the cause with which a job's context is cancelled when the
-// server says its lease is gone.
-var errLeaseLost = errors.New("lease lost")
+// The causes with which a job's context is cancelled, which its log line
+// names: the server said its lease is gone, or the worker's shutdown timeout
+// ran out before the job finished.
+var (
+	errLeaseLost       = errors.New("lease lost")
+	errShutdownTimeout = errors.New("the shutdown timeout ran out")
+)
 
 // Run claims and runs jobs until ctx is cancelled. Then it stops claiming and
 // waits for the jobs it holds to finish, for up to the shutdown timeout,
@@ -58,8 +62,8 @@ var errLeaseLost = errors.New("lease lost")
 func (w *Worker) Run(ctx context.Context) {
 	// Jobs outlive ctx: cancelling it only stops the claiming. They stop
 	// when they finish, or when the drain below times out.
-	jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelJobs()
+	jobCtx, cancelJobs := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer cancelJobs(nil)
 
 	// A slot is held by each running job, and by each job being claimed.
 	slots := semaphore.NewWeighted(int64(w.cfg.Concurrency))
@@ -101,7 +105,7 @@ func (w *Worker) Run(ctx context.Context) {
 	defer cancel()
 	if err := slots.Acquire(drainCtx, int64(w.cfg.Concurrency)); err != nil {
 		w.logger.Warn("drain timed out: cancelling running jobs, which are left to their leases")
-		cancelJobs()
+		cancelJobs(errShutdownTimeout)
 	}
 	running.Wait()
 	w.logger.Info("stopped")

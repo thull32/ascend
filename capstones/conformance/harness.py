@@ -5,6 +5,7 @@ signals processes given as commands (JOBQ_SERVER_CMD, JOBQ_WORKER_CMD). It knows
 nothing about the language they are written in. See README.md.
 """
 
+import atexit
 import datetime as dt
 import http.client
 import json
@@ -15,6 +16,7 @@ import shlex
 import socket
 import string
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -141,11 +143,6 @@ class JobqCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = Client()
-        try:
-            cls.client.get("/healthz", timeout=3)
-        except OSError as e:
-            raise unittest.SkipTest(
-                f"no jobq server at JOBQ_URL={JOBQ_URL} ({e}); start one first (see README.md)") from None
 
     # Requests that must succeed.
 
@@ -236,10 +233,72 @@ class JobqCase(unittest.TestCase):
                                f"job {job_id} never reached {'/'.join(states)}; last seen: {last.get('job')}")
 
     def need(self, *names):
-        """Fails, rather than skips, a test that needs configuration the user has not given."""
+        """Skips a test that needs configuration the user has not given (fails it under JOBQ_REQUIRE_ALL=1).
+
+        The skips are summed up, by variable, when the run ends.
+        """
         missing = [n for n in names if not os.environ.get(n)]
-        if missing:
-            self.fail(f"this test needs {', '.join(missing)} (see README.md)")
+        if not missing:
+            return
+        if os.environ.get("JOBQ_REQUIRE_ALL"):
+            self.fail(f"this test needs {', '.join(missing)}, and JOBQ_REQUIRE_ALL is set (see README.md)")
+        for name in missing:
+            _skipped_for.setdefault(name, set()).add(self.id())
+        self.skipTest(f"needs {', '.join(missing)}")
+
+
+# Checks that run once per run of the suite --------------------------------
+
+# What each variable a test may need is for, for the summary of skipped tests.
+NEEDS = {
+    "JOBQ_SERVER_CMD": "the command that starts your server, a built binary",
+    "JOBQ_WORKER_CMD": "the command that starts your worker, a built binary",
+    "DATABASE_URL": "the Postgres URL for the servers the suite starts itself",
+}
+_skipped_for = {}  # variable -> ids of the tests skipped for want of it
+_server_problem = None  # why JOBQ_URL is unusable; None until checked, "" if fine
+_server_reported = False
+
+
+def setUpModule():
+    """Every suite file imports this as its own setUpModule.
+
+    It checks, once per run, that a server answers at JOBQ_URL. If none does,
+    the first suite file to run reports one error that says so, and the others
+    are skipped with a pointer to it: a run against no server must not pass,
+    and must not wait on a dead address once per test class.
+    """
+    global _server_problem, _server_reported
+    if _server_problem is None:
+        try:
+            Client().get("/healthz", timeout=2)
+            _server_problem = ""
+        except OSError as e:
+            _server_problem = (
+                f"no jobq server answers at JOBQ_URL={JOBQ_URL} ({type(e).__name__}: {e}).\n"
+                "The suite tests a running server: start yours first, with JOBQ_BACKOFF_SCALE_MS=20 "
+                "(in your project, `make run` in another terminal), or set JOBQ_URL to where it listens. "
+                "If it was started and is not listening, it may have exited at start-up: look at its output.")
+    if not _server_problem:
+        return
+    if not _server_reported:
+        _server_reported = True
+        raise AssertionError(_server_problem)
+    raise unittest.SkipTest(f"not run: no server at {JOBQ_URL} (see the error above)")
+
+
+def _summarise_skips():
+    if not _skipped_for:
+        return
+    lines = ["", "jobq conformance: tests were SKIPPED because these variables are not set:"]
+    for name, ids in sorted(_skipped_for.items()):
+        tests = "1 test" if len(ids) == 1 else f"{len(ids)} tests"
+        lines.append(f"  {name}, {NEEDS.get(name, 'see README.md')}: needed by {tests}, e.g. {sorted(ids)[0]}")
+    lines.append("Set them to run those tests (see README.md); JOBQ_REQUIRE_ALL=1 makes a missing one fail.")
+    print("\n".join(lines), file=sys.stderr)
+
+
+atexit.register(_summarise_skips)
 
 
 # Processes -----------------------------------------------------------------
@@ -368,12 +427,17 @@ def start_worker(case, queue, url=JOBQ_URL, **env):
 
 
 def run_to_exit(case, var, timeout=10, **env):
-    """Runs a command that should exit (a bad configuration); returns (status, output)."""
+    """Runs a command that should exit (a bad configuration); returns (status, output).
+
+    A process that does not exit is stopped before the test fails, so that it
+    holds no port for the next subtest.
+    """
     case.need(var)
     proc = Process(var, child_env(**env))
     case.addCleanup(proc.stop)
     code = proc.wait(timeout)
     if code is None:
+        proc.stop()
         case.fail(f"{var} was still running after {timeout}s; it should have refused its configuration "
                   f"{env}:\n{proc.output()}")
     return code, "\n".join(proc.stdout + proc.stderr)
@@ -392,7 +456,7 @@ class PgProxy:
     """
 
     def __init__(self, case, database_url=None):
-        case.need("DATABASE_URL")
+        case.need("DATABASE_URL", "JOBQ_SERVER_CMD")  # a proxy fronts a server the test starts
         url = urllib.parse.urlsplit(database_url or os.environ["DATABASE_URL"])
         if url.scheme not in ("postgres", "postgresql") or not url.hostname:
             case.fail("DATABASE_URL must be a URL, postgres://user:password@host:port/db")

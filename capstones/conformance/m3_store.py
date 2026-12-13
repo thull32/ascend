@@ -11,6 +11,7 @@ import time
 import unittest
 
 from harness import (Client, JobqCase, PgProxy, background, start_server, unique)
+from harness import setUpModule  # noqa: F401 (unittest calls it: is a server running?)
 
 # Fixed text that a 5xx message must not contain: what a leaked driver or network error says.
 LEAK_WORDS = ("dial", "refused", "timeout:", "deadline", "pgx", "sqlx", "postgres", "tcp", "i/o", "EOF", "127.0.0.1")
@@ -183,8 +184,10 @@ class RestartTest(JobqCase):
         before = {i: self.ok(client.job(i)) for i in ids}
         stats_before = self.ok(client.stats(queue))
 
-        server.signal(signal.SIGTERM)
-        self.assertEqual(server.wait(15), 0, f"the server exits 0 on SIGTERM:\n{server.output()}")
+        # Killed, not asked to stop: what a 201 or 200 promised must be in the database
+        # already, with no chance to flush anything. (Graceful shutdown is milestone 4's.)
+        server.signal(signal.SIGKILL)
+        self.assertIsNotNone(server.wait(10), "the server did not die of SIGKILL")
 
         _, client = start_server(self)
         after = {i: self.ok(client.job(i)) for i in ids}

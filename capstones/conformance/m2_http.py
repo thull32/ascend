@@ -13,6 +13,7 @@ import unittest
 import uuid
 
 from harness import (BACKOFF_SCALE_MS, REQUEST_ID_RE, JobqCase, ms, parse_time, rfc3339, unique)
+from harness import setUpModule  # noqa: F401 (unittest calls it: is a server running?)
 
 
 class EnqueueTest(JobqCase):
