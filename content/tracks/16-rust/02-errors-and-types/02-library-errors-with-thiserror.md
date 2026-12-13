@@ -941,8 +941,8 @@ time_limit_ms: 3000
         while let Some(c) = s { print!(": {c}"); s = c.source(); }
     }
     ```
-  options: ["`read failed: No such file or directory (os error 2)` once", "`read failed: No such file or directory (os error 2): No such file or directory (os error 2)`", "`read failed` only, because `#[from]` does not set a source", "It does not compile: a `#[from]` field cannot also appear in the message"]
-  answer: 1
+  options: ["`read failed: No such file or directory (os error 2): No such file or directory (os error 2)`", "`read failed: No such file or directory (os error 2)` once", "It does not compile: a `#[from]` field cannot also appear in the message", "`read failed` only, because `#[from]` does not set a source"]
+  answer: 0
   explanation: >-
     #[from] makes the field the source, so source() returns the io::Error, and the #[error] message also interpolates it with {0}. The chain walker prints the cause twice. The standard library's Error docs say a wrapped error should be returned from source() or rendered in Display, not both; drop the {0}. Interpolating a #[from] field is legal, which is why this ships.
 - q: |-
@@ -961,13 +961,13 @@ time_limit_ms: 3000
         Other(#[from] Box<dyn Error + Send + Sync>),        // C
     }
     ```
-  options: ["A: `#[from]` allows no fields besides the source", "B: a field named `source` needs an explicit `#[source]`", "C: `transparent` needs a named field, not a tuple field", "None: all three compile and generate a `From` impl each"]
+  options: ["A: `#[from]` allows no fields besides the source", "None: all three compile and generate a `From` impl each", "C: `transparent` needs a named field, not a tuple field", "B: a field named `source` needs an explicit `#[source]`"]
   answer: 0
   explanation: >-
     thiserror rejects A with "deriving From requires no fields other than source and backtrace": a From impl receives only the io::Error, so it cannot fill in the path. Build that variant with map_err at the call site. A field named source is a source without any attribute, and transparent works on a single tuple field. B generates no From impl because it has no #[from].
 - q: >-
     Your crate is at 1.4.0. Its public `pub enum FetchError` has no `#[non_exhaustive]`. A pull request adds a variant `RateLimited { retry_after: Duration }` and asks to release 1.5.0. What does a reviewer say?
-  options: ["Fine: adding a variant is a minor change under Cargo's semver rules", "It must be 2.0.0: callers' exhaustive matches stop compiling", "Fine, if `#[non_exhaustive]` is added to the enum in the same release", "It must be 2.0.0, but only because the new variant has a field"]
+  options: ["Fine, if `#[non_exhaustive]` is added to the enum in the same release", "It must be 2.0.0: callers' exhaustive matches stop compiling", "It must be 2.0.0, but only because the new variant has a field", "Fine: adding a variant is a minor change under Cargo's semver rules"]
   answer: 1
   explanation: >-
     The Cargo Book lists adding enum variants without non_exhaustive as a major change, because a downstream match with no wildcard no longer covers every case. Adding #[non_exhaustive] to a shipped enum is itself major, so doing both at once is still 2.0.0. The new variant's field is irrelevant; a unit variant breaks the same matches.
@@ -986,14 +986,14 @@ time_limit_ms: 3000
         TooLarge { id: u64, size: usize },               // 3
     }
     ```
-  options: ["Line 1: a status code belongs in the message, not a field", "Line 2: it makes serde_json part of this crate's public API", "Line 3: the message should end with a full stop", "None: with `#[non_exhaustive]`, every variant can change freely"]
-  answer: 1
+  options: ["Line 2: it makes serde_json part of this crate's public API", "Line 1: a status code belongs in the message, not a field", "Line 3: the message should end with a full stop", "None: with `#[non_exhaustive]`, every variant can change freely"]
+  answer: 0
   explanation: >-
     A public variant holding serde_json::Error, plus the From impl #[from] generates, puts serde_json in the public API (API Guidelines, C-STABLE): a major serde_json release forces a major release here. Box the source as Box<dyn Error + Send + Sync> or hide it behind an opaque type with predicates. non_exhaustive lets you add variants, not change existing ones; messages are lowercase without trailing punctuation.
 - q: >-
     You maintain a JSON-like parser library. Callers either print the error or, in streaming code, check whether the input simply ended too early so they can wait for more bytes. Which public error design fits best?
-  options: ["A public enum with one variant per grammar rule that can fail", "An opaque struct with `line()`, `column()` and an `is_eof()` predicate", "`Box<dyn Error + Send + Sync>`, so the parser can change freely", "`String` messages, since callers mostly print them anyway"]
-  answer: 1
+  options: ["`String` messages, since callers mostly print them anyway", "A public enum with one variant per grammar rule that can fail", "An opaque struct with `line()`, `column()` and an `is_eof()` predicate", "`Box<dyn Error + Send + Sync>`, so the parser can change freely"]
+  answer: 2
   explanation: >-
     Callers make exactly one decision (wait for more input or give up), and every failure shares a position, which is the case for a struct with private internals and accessors; serde_json's Error with line(), column() and classify() is that design. An enum per grammar rule exposes internals nobody branches on and makes every grammar change a breaking one. A bare box or a String removes the one question callers need answered.
 - q: |-
@@ -1016,8 +1016,8 @@ time_limit_ms: 3000
         skus.iter().map(|s| Ok(price(s)?)).sum()
     }
     ```
-  options: ["It compiles: `?` converts any type that implements `Error` into `anyhow::Error`", "It fails: `?` cannot convert, because `PricingError` is not `Send` or `Sync`", "It compiles, but `total` panics if the error is sent to another thread", "It fails: thiserror cannot derive `Error` for a struct holding a `Box<dyn Error>`"]
-  answer: 1
+  options: ["It fails: `?` cannot convert, because `PricingError` is not `Send` or `Sync`", "It compiles: `?` converts any type that implements `Error` into `anyhow::Error`", "It fails: thiserror cannot derive `Error` for a struct holding a `Box<dyn Error>`", "It compiles, but `total` panics if the error is sent to another thread"]
+  answer: 0
   explanation: >-
     anyhow::Error requires Error + Send + Sync + 'static, and PricingError holds a Box<dyn Error>, which is neither Send nor Sync, so From<PricingError> for anyhow::Error does not exist and rustc reports E0277 twice. The derive itself is fine, which is the trap: the library compiles and its callers' builds fail. The API Guidelines' C-GOOD-ERR asks error types to be Send and Sync; box sources as Box<dyn Error + Send + Sync>.
 ```
