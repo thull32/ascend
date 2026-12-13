@@ -282,7 +282,8 @@ pub fn backoff(attempt: u32, base: Duration) -> Duration {
     // 2^9 > 300, so the cap applies from the ninth doubling on; stopping the
     // shift there keeps it far from overflowing.
     let doublings = attempt.saturating_sub(1).min(9);
-    (base * (1 << doublings)).min(base * MAX_BACKOFF_FACTOR)
+    base.saturating_mul(1 << doublings)
+        .min(base.saturating_mul(MAX_BACKOFF_FACTOR))
 }
 
 #[cfg(test)]

@@ -124,8 +124,10 @@ fn is_whole_micros(t: OffsetDateTime) -> bool {
 }
 
 async fn enqueue_and_get<S: Store>(store: Arc<S>) {
-    let payload: Payload =
-        serde_json::from_value(json!({"to": "ada@example.com", "n": [1, 2]})).unwrap();
+    let payload: Payload = serde_json::from_value(
+        json!({"to": "ada@example.com", "n": [1, 2], "big": 123456789012345678901234567890_u128}),
+    )
+    .unwrap();
     let new = NewJob {
         payload,
         run_at: Some(datetime!(2026-03-01 12:00:00.123456 UTC)),

@@ -51,12 +51,19 @@ pub(super) async fn enqueue<S: Store>(
         .get("idempotency-key")
         .map_or(&b""[..], |v| v.as_bytes());
     let key = IdempotencyKey::from_header(key).map_err(|v| Error::invalid("Idempotency-Key", v))?;
+    // In UTC, and cut to microseconds: Postgres keeps no more, and cutting
+    // here makes every store return the time the client will see later.
+    // (`to_offset` would panic for a time that leaves the year range in UTC.)
+    let run_at = match req.run_at {
+        Some(t) => Some(to_micros(t.checked_to_offset(UtcOffset::UTC).ok_or_else(
+            || Error::invalid("run_at", "is out of range once converted to UTC"),
+        )?)),
+        None => None,
+    };
     let new = NewJob {
         queue,
         payload: req.payload,
-        // Postgres keeps microseconds; cutting here makes every store return
-        // the time the client will see later.
-        run_at: req.run_at.map(|t| to_micros(t.to_offset(UtcOffset::UTC))),
+        run_at,
         max_attempts: req.max_attempts.unwrap_or_default(),
         priority: req.priority.unwrap_or_default(),
         idempotency: key.map(|key| Idempotency {

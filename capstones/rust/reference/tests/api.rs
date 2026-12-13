@@ -149,6 +149,17 @@ async fn run_at_is_returned_in_utc_to_the_microsecond() {
 }
 
 #[tokio::test]
+async fn payload_numbers_are_kept_as_written() {
+    let app = app();
+    let body =
+        r#"{"payload": {"id": 123456789012345678901234567890, "x": 0.10000000000000000000001}}"#;
+    let reply = send(&app, json_request(Method::POST, "/v1/queues/q/jobs", body)).await;
+    let text = reply.body["payload"].to_string();
+    assert!(text.contains("123456789012345678901234567890"), "{text}");
+    assert!(text.contains("0.10000000000000000000001"), "{text}");
+}
+
+#[tokio::test]
 async fn invalid_bodies_are_400_and_name_the_member() {
     let app = app();
     let cases = [
