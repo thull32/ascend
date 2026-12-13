@@ -982,8 +982,8 @@ hints:
     wg.Wait()
     fmt.Println(n.Load())
     ```
-  options: ["`100`, because Wait blocks until every Done", "`0`, because Wait runs before any Add", "Some number from 1 to 99, varying by run", "Nothing: Wait deadlocks the program"]
-  answer: 1
+  options: ["Some number from 1 to 99, varying by run", "`100`, because Wait blocks until every Done", "`0`, because Wait runs before any Add", "Nothing: Wait deadlocks the program"]
+  answer: 2
   explanation: >-
     With one processor, the loop creates 100 runnable goroutines but none runs until main blocks. Wait reads the counter while it is still 0 and returns at once, so main prints 0; the goroutines run afterwards with nobody waiting. On many processors some goroutines get to Add first, which gives a different wrong number on each run (0 to 94 when measured on 32). Add belongs before the go statement, or wg.Go does both.
 - q: |-
@@ -1005,8 +1005,8 @@ hints:
     	fmt.Println("done")
     }
     ```
-  options: ["It prints `0 1`, then `done`, and the producer exits", "It prints `0 1`, then panics: send on closed channel", "It prints `0 1`, then `done`, and leaks the producer", "It fails to compile, because main may not close ch"]
-  answer: 1
+  options: ["It fails to compile, because main may not close ch", "It prints `0 1`, then `done`, and leaks the producer", "It prints `0 1`, then `done`, and the producer exits", "It prints `0 1`, then panics: send on closed channel"]
+  answer: 3
   explanation: >-
     The producer is parked sending 2 when main closes the channel, and closing a channel wakes its parked senders with a panic, which ends the process. Closing does not tell a sender to stop; only the sender may close. It compiles because produce takes a bidirectional chan int; returning a receive-only channel from the producer would have turned main's close into a compile error.
 - q: |-
@@ -1023,14 +1023,14 @@ hints:
     	return c
     }
     ```
-  options: ["Replace `time.Tick` with `time.NewTicker`, since an unstopped ticker leaks", "Add a deferred `recover` so a panic in `load` cannot crash the process", "Give the loop a stop signal and add a `Close` that waits for it", "Move the loop into an `init` function so only one copy runs"]
-  answer: 2
+  options: ["Add a deferred `recover` so a panic in `load` cannot crash the process", "Give the loop a stop signal and add a `Close` that waits for it", "Replace `time.Tick` with `time.NewTicker`, since an unstopped ticker leaks", "Move the loop into an `init` function so only one copy runs"]
+  answer: 1
   explanation: >-
     The goroutine has no way to return, so every Cache ever created keeps its goroutine and its data for the life of the process. The fix is an owner's API: a stop case in the loop and a Close that signals and waits, or a Run(ctx) method the caller runs. Since Go 1.23 unstopped tickers are garbage collected, so time.Tick is no longer the leak, and recover or init do not give the goroutine an exit.
 - q: >-
     Go 1.27's goroutineleak profile is enabled in production. Which leaked goroutine will it not report?
-  options: ["A sender on an unbuffered channel whose receiver returned early", "A `range` over a channel that no reachable code will ever close", "A loop on `time.Tick` that nothing ever tells to return", "A receive on a reply channel that nobody else references"]
-  answer: 2
+  options: ["A loop on `time.Tick` that nothing ever tells to return", "A `range` over a channel that no reachable code will ever close", "A sender on an unbuffered channel whose receiver returned early", "A receive on a reply channel that nobody else references"]
+  answer: 0
   explanation: >-
     The profile reports goroutines blocked on a primitive that no runnable goroutine can reach, which proves they can never wake. The ticker loop is not blocked forever: it wakes on every tick, so it is a leak the profile cannot prove. Measured, it reported all 100 leaked senders, receivers and range loops and none of 100 ticker loops; watch NumGoroutine for that kind.
 - q: |-
@@ -1050,8 +1050,8 @@ hints:
     	return nil
     }
     ```
-  options: ["Close `errs` before returning, so the other senders stop", "Make `errs` buffered with one slot for each item", "Call `runtime.GC()` after returning, to free the senders", "Add a `WaitGroup` and call `Wait` before the early return"]
-  answer: 1
+  options: ["Make `errs` buffered with one slot for each item", "Close `errs` before returning, so the other senders stop", "Call `runtime.GC()` after returning, to free the senders", "Add a `WaitGroup` and call `Wait` before the early return"]
+  answer: 0
   explanation: >-
     After the early return nobody receives, so every check still to finish blocks forever on its send; measured, three goroutines stayed parked. A buffer with one slot per sender lets every send complete and every goroutine exit. Closing errs makes those sends panic instead, the collector never reclaims a blocked goroutine, and waiting for senders that are blocked on a send nobody receives never returns.
 ```
