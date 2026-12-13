@@ -4,8 +4,9 @@
 // the server's list.
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CheckCircle2, XCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
+import { MarkdownText } from "../components/Markdown";
 import { Button, Card, ErrorBox, PageTitle, Progress, Spinner } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { describeDue } from "../lib/days";
@@ -30,6 +31,7 @@ export default function Review() {
   const [capped, setCapped] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const questionId = useId();
 
   useEffect(() => {
     if (query.data && !session) setSession(query.data);
@@ -133,8 +135,11 @@ export default function Review() {
           <Progress value={index + (result || skipped ? 1 : 0)} max={total} />
         </div>
         <p className="text-xs text-muted">{question.lesson_title}</p>
-        <fieldset className="mt-1">
-          <legend className="mb-3 font-medium">{question.q}</legend>
+        {/* Question text may hold code blocks, which a <legend> cannot, so it labels the group instead. */}
+        <div id={questionId} className="mb-3 mt-1 font-medium" data-testid="review-question">
+          <MarkdownText source={question.q} />
+        </div>
+        <fieldset aria-labelledby={questionId}>
           <div className="space-y-1.5">
             {question.options.map((opt, oi) => {
               const picked = chosen === oi;
@@ -159,7 +164,7 @@ export default function Review() {
                     disabled={!!result || busy || skipped}
                     onChange={() => setChosen(oi)}
                   />
-                  <span className="flex-1">{opt}</span>
+                  <MarkdownText inline source={opt} className="min-w-0 flex-1" />
                   {note && <span className="shrink-0 text-xs font-medium text-muted">{note}</span>}
                 </label>
               );
@@ -173,7 +178,7 @@ export default function Review() {
               {result.correct ? <CheckCircle2 className="h-4 w-4" aria-hidden /> : <XCircle className="h-4 w-4" aria-hidden />}
               {result.correct ? "Right" : "Not quite"}
             </p>
-            <p className="mt-1 text-sm">{result.explanation}</p>
+            <MarkdownText source={result.explanation} className="mt-1 text-sm" />
             <p className="mt-2 text-xs text-muted">
               This question comes back {describeDue(daily.data?.day, result.due)}.{" "}
               <Link to={`/learn/${question.lesson}`} className="text-accent hover:underline">

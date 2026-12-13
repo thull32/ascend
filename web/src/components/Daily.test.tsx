@@ -13,6 +13,7 @@ const daily = (over: Partial<Daily> = {}): Daily => ({
   review: { done: 0, remaining: 4 },
   code: { kind: "problem", slug: "two-sum", title: "Two Sum", difficulty: "easy", path: "/practice/two-sum", attempted: false, passed: false, again: false },
   lesson: { slug: "basics/intro/hello", title: "Hello", module_title: "Intro", minutes: 12 },
+  electives: [],
   calendar: [{ day: "2026-12-10", minutes: 20, active: true, goal_met: true, frozen: false }],
   badges: [
     { id: "goal-1", title: "First full day", description: "Met your daily goal", earned_at: "2026-12-10T09:00:00Z", new: true },
@@ -44,6 +45,22 @@ describe("the Today card", () => {
     expect(screen.getByRole("img", { name: /Daily goal met/ })).toBeTruthy();
     expect(screen.getAllByText("Done")).toHaveLength(2);
     expect(screen.getByText("solved")).toBeTruthy();
+  });
+
+  it("offers each enrolled elective's next lesson after the core one", () => {
+    const electives = [
+      { track_slug: "rust", track_title: "Rust", slug: "rust/errors/question-mark", title: "The ? operator", module_title: "Errors", minutes: 25 },
+      { track_slug: "go", track_title: "Go", slug: "go/concurrency/goroutines", title: "Goroutine lifetimes", module_title: "Concurrency", minutes: 0 },
+    ];
+    render(<TodayCard daily={daily({ electives })} />, { wrapper: MemoryRouter });
+    const rust = screen.getByRole("link", { name: /Read · Rust.*The \? operator.*Errors · 25 min/ });
+    expect(rust.getAttribute("href")).toBe("/learn/rust/errors/question-mark");
+    const go = screen.getByRole("link", { name: /Read · Go.*Goroutine lifetimes/ });
+    expect(go.textContent).not.toContain("min");
+    expect(screen.getByTestId("continue").getAttribute("href")).toBe("/learn/basics/intro/hello");
+    // The core lesson comes first.
+    const links = screen.getAllByRole("link").map((l) => l.getAttribute("href"));
+    expect(links.indexOf("/learn/basics/intro/hello")).toBeLessThan(links.indexOf("/learn/rust/errors/question-mark"));
   });
 
   it("explains an empty review", () => {

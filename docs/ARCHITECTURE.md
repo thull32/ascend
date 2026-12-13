@@ -91,7 +91,8 @@ the day's goal met there. The streak is unchanged in kind: it counts `activity_d
 time on a page fills the goal but never the streak, and one missed day a week is forgiven
 (`services/activity.rs`). Today's plan offers a short text review (up to eight questions on the same Leitner
 schedule as the audio review, `review_items`; at most five new questions a day and two from one lesson,
-counted in `study_days.introduced`), one coding problem and the next lesson. Badges are awarded
+counted in `study_days.introduced`), one coding problem, the core roadmap's next lesson and the next lesson of
+each elective track the learner is enrolled in. Badges are awarded
 when the overview is read and stored in `badges`. An opt-in reminder email goes out from the hourly
 maintenance loop at the learner's chosen local hour (`users.reminder_hour`) to verified addresses whose
 goal is still open; `users.reminded_on` is claimed before sending so replicas never send twice.
@@ -102,7 +103,8 @@ lessons can be edited and redeployed without a migration, and progress survives 
 Elective tracks (`elective: true` in `track.md`, e.g. a language track) sit outside the roadmap's
 phases; `track_enrolments` (m0021, cascading) records the ones a learner joined, and the roadmap
 lists every elective with its own next lesson once enrolled (`services/electives.rs`,
-`services/roadmap.rs`).
+`services/roadmap.rs`). A learner's lesson totals (`GET /api/progress`) count the core lessons and those of the
+electives they are enrolled in.
 
 ## Content engine
 

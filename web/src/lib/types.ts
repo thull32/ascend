@@ -447,6 +447,11 @@ export interface LessonPlan {
   minutes: number;
 }
 
+export interface ElectiveLessonPlan extends LessonPlan {
+  track_slug: string;
+  track_title: string;
+}
+
 export interface CalendarDay {
   day: string;
   minutes: number;
@@ -476,7 +481,10 @@ export interface Daily {
   streak: Streak;
   review: ReviewPlan;
   code: CodePlan | null;
+  /** The core roadmap's next lesson. */
   lesson: LessonPlan | null;
+  /** The next lesson of each elective track the learner is enrolled in and has not finished. */
+  electives: ElectiveLessonPlan[];
   /** Days with anything on them in the last 126, oldest first. */
   calendar: CalendarDay[];
   /** The whole catalogue, earned or not. */

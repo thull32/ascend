@@ -30,7 +30,8 @@ export default function Privacy() {
           is stored only as an Argon2id hash; we never see it.
         </li>
         <li>
-          <strong>Your learning:</strong> lessons you complete, quiz answers, code you submit for grading and the result (you can see your
+          <strong>Your learning:</strong> lessons you complete, the elective tracks you join (a language track, say) and when you joined
+          each, quiz answers, code you submit for grading and the result (you can see your
           past attempts under each exercise and problem), activity days (for
           your streak), minutes of active study, the number of review questions you answer each day and which of them were new to you (for your daily goal; a minute counts while a lesson,
           problem or review page is open and in use, and what you did in it is not recorded), the badges you earn and when, where you are in each audio episode and which you have finished, your daily review schedule (which quiz questions
@@ -54,7 +55,7 @@ export default function Privacy() {
       <h2>Who at Ascend can see it</h2>
       <p>
         The people who run Ascend have an admin view, used to run the service, moderate discussions and help you when you ask. It shows your
-        account details, your progress, quiz and interview scores, whether your graded attempts passed, your AI usage counts, your sign-in
+        account details, your progress and the elective tracks you joined, quiz and interview scores, whether your graded attempts passed, your AI usage counts, your sign-in
         sessions, the invite you joined with, and the problem reports you send (with your name and email, so we can follow up). Progress is
         also counted across everyone, to see where learners get stuck; a weekly summary email to admins holds only those totals and lesson
         titles, never your name, email or what you wrote. The code you submit for grading is never listed there: an admin can open one attempt at

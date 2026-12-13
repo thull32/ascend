@@ -2358,6 +2358,63 @@ async fn elective_tracks_stay_off_the_roadmap_until_a_learner_enrols() {
     assert_eq!(count(&app, rows, id).await, 0);
 }
 
+/// An elective's lessons count toward the learner's totals, and its next
+/// lesson joins the daily plan, only while they are enrolled in it.
+#[tokio::test]
+async fn enrolled_electives_count_toward_lesson_totals_and_the_daily_plan() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let get = |path: &'static str| app.call("GET", path, None, Some(&cookie), false);
+    let complete = |lesson: &'static str| {
+        let path = format!("/api/progress/lessons/{lesson}");
+        let (app, cookie) = (&app, &cookie);
+        async move { app.call("PUT", &path, Some(json!({"status": "completed"})), Some(cookie), true).await }
+    };
+    let enrol = |enrolled: bool| {
+        app.call("PUT", "/api/electives/lang", Some(json!({ "enrolled": enrolled })), Some(&cookie), true)
+    };
+    let totals = |r: &Res| (r.body["lessons_completed"].as_u64(), r.body["lessons_total"].as_u64());
+    let lang = |r: &Res| r.body["per_track"].as_array().unwrap().iter().find(|t| t["track_slug"] == "lang").cloned();
+
+    // Not enrolled: only the core lesson counts, even with an elective
+    // lesson finished; the track's own progress still shows it.
+    assert_eq!(complete("lang/syntax/variables").await.status, StatusCode::OK);
+    let p = get("/api/progress").await;
+    assert_eq!(totals(&p), (Some(0), Some(1)));
+    assert_eq!(lang(&p).unwrap()["completed"], 1);
+    let d = get("/api/daily").await;
+    assert_eq!(d.status, StatusCode::OK, "{:?}", d.body);
+    assert_eq!(d.body["electives"], json!([]));
+    assert_eq!(d.body["lesson"]["slug"], "basics/intro/hello");
+    let lessons_1 = d.body["badges"].as_array().unwrap().iter().find(|b| b["id"] == "lessons-1").cloned().unwrap();
+    assert!(lessons_1["earned_at"].is_string(), "every finished lesson counts toward the lesson badges");
+
+    // Enrolled: the elective's lessons count, and its next lesson is offered
+    // next to the core one.
+    assert_eq!(enrol(true).await.status, StatusCode::OK);
+    assert_eq!(totals(&get("/api/progress").await), (Some(1), Some(3)));
+    let d = get("/api/daily").await;
+    assert_eq!(
+        d.body["electives"],
+        json!([{
+            "track_slug": "lang", "track_title": "A Language",
+            "slug": "lang/syntax/loops", "title": "Loops", "module_title": "Syntax", "minutes": 20,
+        }])
+    );
+    assert_eq!(d.body["lesson"]["slug"], "basics/intro/hello", "the core lesson is unchanged");
+
+    // A finished elective has nothing left to offer.
+    assert_eq!(complete("lang/syntax/loops").await.status, StatusCode::OK);
+    assert_eq!(totals(&get("/api/progress").await), (Some(2), Some(3)));
+    assert_eq!(get("/api/daily").await.body["electives"], json!([]));
+
+    // Leaving takes the track out of the totals again; its progress stays.
+    assert_eq!(enrol(false).await.status, StatusCode::OK);
+    let p = get("/api/progress").await;
+    assert_eq!(totals(&p), (Some(0), Some(1)));
+    assert_eq!(lang(&p).unwrap()["completed"], 2);
+}
+
 async fn exec(app: &TestApp, sql: &str, id: uuid::Uuid) {
     app.db
         .execute_raw(Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, [id.into()]))
@@ -2812,6 +2869,16 @@ async fn program_exercises_are_built_run_and_checked() {
     let solved =
         "SELECT count(*)::bigint AS n FROM submissions WHERE user_id = $1 AND passed AND language IN ('rust', 'go')";
     assert_eq!(count(&app, solved, user_id(&app, &cookie).await).await, 2);
+
+    // Today's plan counts the latest one as the day's code, like any lesson
+    // exercise: solved, since an attempt at it today passed.
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    let code = &plan.body["code"];
+    assert_eq!(
+        (code["kind"].as_str(), code["slug"].as_str(), code["path"].as_str()),
+        (Some("exercise"), Some(GO_EXERCISE), Some("/learn/lang/syntax/loops"))
+    );
+    assert_eq!((code["attempted"].as_bool(), code["passed"].as_bool()), (Some(true), Some(true)));
 }
 
 #[tokio::test]
