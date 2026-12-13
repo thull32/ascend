@@ -1,0 +1,21 @@
+# Postgres for the jobq capstones, and nothing else: `docker compose up -d`.
+# DATABASE_URL=postgres://jobq:jobq@127.0.0.1:5440/jobq
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: jobq
+      POSTGRES_PASSWORD: jobq
+      POSTGRES_DB: jobq
+    ports:
+      - "127.0.0.1:5440:5432"
+    volumes:
+      - jobq-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobq -d jobq"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  jobq-data:
