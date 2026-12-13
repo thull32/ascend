@@ -71,7 +71,7 @@ A third fact explains why "who waits" is a separate question. The memory model's
 
 ## Three questions before every `go`
 
-Go's style documents agree on the rule and differ only in wording. Go Code Review Comments, "Goroutine Lifetimes": "When you spawn goroutines, make it clear when - or whether - they exit." Google's Go style decisions, "Goroutine lifetimes": "Concurrent code should be written such that the goroutine lifetimes are obvious." Dave Cheney's 2016 post "Never start a goroutine without knowing how it will stop" gave the rule its most quoted form, and his *Practical Go* workshop notes have a section with nearly the same title. Uber's style guide (one company's conventions, though widely copied) adds the third question: every goroutine must have a predictable stop time or a stop signal, and "there must be a way for code to block and wait for the goroutine to finish."
+Go's style documents agree on the rule and differ only in wording. Go Code Review Comments, "Goroutine Lifetimes": "When you spawn goroutines, make it clear when - or whether - they exit." Google's Go style decisions, "Goroutine lifetimes": "Concurrent code should be written such that the goroutine lifetimes are obvious." Dave Cheney's 2016 post ["Never start a goroutine without knowing how it will stop"](https://dave.cheney.net/2016/12/22/never-start-a-goroutine-without-knowing-how-it-will-stop) gave the rule its most quoted form, and his [*Practical Go* workshop notes](https://dave.cheney.net/practical-go/presentations/qcon-china.html) have a section with nearly the same title. Uber's style guide (one company's conventions, though widely copied) adds the third question: every goroutine must have a predictable stop time or a stop signal, and "there must be a way for code to block and wait for the goroutine to finish."
 
 So, before every `go` statement, answer three questions:
 
@@ -160,7 +160,7 @@ The `defer t.Stop()` deserves a note, because older advice gets it wrong. Before
 
 ## Prefer synchronous APIs
 
-Go Code Review Comments, "Synchronous Functions": prefer functions that return their results directly, or finish any callbacks or channel operations, before returning. Google's decisions page has a section of the same name and the same advice, and Cheney's *Practical Go* calls it "Leave concurrency to the caller". The argument is about lifetimes: a synchronous function keeps its goroutines inside the call, so the three questions are answered by the function's own `return`. A caller who wants concurrency can add it in one line; a caller who is handed concurrency it did not want cannot remove it.
+Go Code Review Comments, "Synchronous Functions": prefer functions that return their results directly, or finish any callbacks or channel operations, before returning. Google's decisions page has a section of the same name and the same advice, and Cheney's [*Practical Go*](https://dave.cheney.net/practical-go/presentations/qcon-china.html) calls it "Leave concurrency to the caller". The argument is about lifetimes: a synchronous function keeps its goroutines inside the call, so the three questions are answered by the function's own `return`. A caller who wants concurrency can add it in one line; a caller who is handed concurrency it did not want cannot remove it.
 
 ```go
 // FetchReportAsync is the habit: it starts a goroutine the caller cannot see.
@@ -242,17 +242,17 @@ Both linters catch it:
 
 ```text
 $ go vet .
-main.go:14:10: WaitGroup.Add called from inside new goroutine
+wg_add_race.go:14:10: WaitGroup.Add called from inside new goroutine
 $ staticcheck .
-main.go:14:4: should call wg.Add(1) before starting the goroutine to avoid a race (SA2000)
+wg_add_race.go:14:4: should call wg.Add(1) before starting the goroutine to avoid a race (SA2000)
 ```
 
 Go 1.25 added `wg.Go(f)`, which calls `Add(1)`, starts `f` in a new goroutine and calls `Done` when `f` returns, so the mistake cannot be written. The `sync` documentation for `Add` and `Done` now says "Callers should prefer WaitGroup.Go", and `go fix` on Go 1.27 rewrites the old pattern for you:
 
 ```text
 $ go fix -diff .
---- /…/fix/a.go (old)
-+++ /…/fix/a.go (new)
+--- /…/wg_add_done.go (old)
++++ /…/wg_add_done.go (new)
 @@ -5,11 +5,9 @@
  func All(fs []func()) {
  	var wg sync.WaitGroup
@@ -326,13 +326,21 @@ When it returns `false`, it has added one leaked goroutine to the ones it was wa
 
     goroutine 19 [running]:
     main.numbers(...)
-    	/…/closer/main.go:8
+    	/…/receiver_closes.go:8
     ```
 
-    The producer was parked in a send; closing the channel woke it with a panic. The type system can enforce this rule for you: return `<-chan T` from the function that owns the sending, and a receiver's `close` no longer compiles:
+    The producer was parked in a send; closing the channel woke it with a panic. The type system can enforce this rule for you: return `<-chan T` from the function that owns the sending (here `func numbers() <-chan int`), and a receiver's `close` no longer compiles:
+
+    ```go fails
+    func main() {
+    	ch := numbers()
+    	<-ch
+    	close(ch)
+    }
+    ```
 
     ```text
-    rocl/main.go:17:8: invalid operation: cannot close receive-only channel ch (variable of type <-chan int)
+    ./receive_only_close.fails.go:17:8: invalid operation: cannot close receive-only channel ch (variable of type <-chan int)
     ```
 
 2. **One owner closes.** With several senders, none of them can know it is the last, so none closes. A coordinator that waits for all of them (a `WaitGroup`) closes once, as in the worker pool in [Go essentials](/learn/senior-craft/languages-for-senior-engineers/go-essentials).
@@ -371,12 +379,22 @@ When it returns `false`, it has added one leaked goroutine to the ones it was wa
 
 4. **Close exactly once.** Two shutdown paths that both call a `Close` built on `close(p.stop)` end the process:
 
+    ```go
+    func (p *Poller) Close() { close(p.stop) }
+
+    func main() {
+    	p := &Poller{stop: make(chan struct{})}
+    	defer p.Close() // the deferred Close in main...
+    	p.Close()       // ...and the one in the shutdown path both run
+    }
+    ```
+
     ```text
     panic: close of closed channel
 
     goroutine 1 [running]:
     main.(*Poller).Close(...)
-    	/…/dclose/main.go:7
+    	/…/double_close.go:7
     ```
 
     Guard the close with `sync.Once`, or build the stop signal on a `context.CancelFunc`, which is already safe to call twice.
@@ -406,18 +424,18 @@ In production the goroutine profile is how you find the line. `/debug/pprof/goro
 
 ```text
 goroutine profile: total 20001
-20000 @ 0x47d82a 0x41421c 0x413e17 0x4ded0f 0x483561
-#	0x4ded0e	main.fetchFirst.func1+0x8e	/…/retain/main.go:19
+20000 @ 0x47d82a 0x41421c 0x413e17 0x4dedef 0x483561
+#	0x4dedee	main.fetchFirst.func1+0x8e	/…/leak_retention.go:24
 ```
 
 and the leak profile, with `debug=2`, marks each goroutine it has proved stuck:
 
 ```text
-goroutine 49 [chan send (leaked)]:
+goroutine 5 [chan send (leaked)]:
 main.fetchFirst.func1()
-	/…/retain/main.go:19 +0x8f
+	/…/leak_retention.go:24 +0x8f
 created by main.fetchFirst in goroutine 1
-	/…/retain/main.go:17 +0x37
+	/…/leak_retention.go:22 +0x37
 ```
 
 The `created by` line names the owner that did not answer the three questions. Reading full goroutine dumps from a hung service is the subject of the module's last lesson.
@@ -453,7 +471,7 @@ Two more disagreements come up in review:
 
 ## When to break the rule
 
-- **Process-lifetime goroutines in `main`.** A signal handler, a metrics flusher, an accept loop: they run until the process exits, and Cheney's post names this as the exception that is rare enough not to count. Even these benefit from a context, so that graceful shutdown (the module's last lesson) can stop them in order.
+- **Process-lifetime goroutines in `main`.** A signal handler, a metrics flusher, an accept loop: they run until the process exits, and [Cheney's post](https://dave.cheney.net/2016/12/22/never-start-a-goroutine-without-knowing-how-it-will-stop) names this as the exception that is rare enough not to count. Even these benefit from a context, so that graceful shutdown (the module's last lesson) can stop them in order.
 - **A goroutine whose exit is guaranteed with nobody waiting.** The fan-out straggler that sends into a buffered channel and exits is fine unwaited: its exit needs no receiver, and its work stops when the context is cancelled. Go Code Review Comments names the remaining risk: a goroutine still running after its result is no longer needed may race with a caller that modifies inputs it is still reading. When the goroutine reads mutable shared data, wait for it.
 - **Tests and short-lived commands.** A program that exits in seconds may use `time.Tick` and unowned goroutines; staticcheck's own SA1015 explanation names tests, commands and endless functions as the places `time.Tick` was always acceptable.
 
@@ -682,8 +700,9 @@ prompt: |
   engineer brings from `threading.Event`: a flag the loop checks, a
   `time.Sleep` so that it checks often, and a `Close` that sets the flag
   and polls until the loop reports it has stopped. Each refresher wakes
-  100 times a second to find nothing to do, and `Close` is only as prompt
-  as the polling.
+  100 times a second to find nothing to do: measured, 1,000 of them used
+  8 to 10% of a core doing nothing, against 0% for 1,000 goroutines
+  waiting on a channel. And `Close` is only as prompt as the polling.
 
   Rewrite the stop signal and the wait the way a Go reviewer expects: the
   loop waits on a ticker and on a stop signal at the same time, `Close`
