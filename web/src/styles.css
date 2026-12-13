@@ -64,6 +64,10 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); -
 /* Lesson prose overrides on top of @tailwindcss/typography */
 .prose-ascend { --tw-prose-body: var(--fg); --tw-prose-headings: var(--fg); --tw-prose-links: var(--accent); --tw-prose-bold: var(--fg); --tw-prose-code: var(--fg); --tw-prose-quotes: var(--fg-muted); --tw-prose-th-borders: var(--border); --tw-prose-td-borders: var(--border); --tw-prose-hr: var(--border); --tw-prose-counters: var(--fg-muted); --tw-prose-bullets: var(--fg-muted); --tw-prose-pre-bg: var(--code-bg); --tw-prose-pre-code: var(--fg); }
 .prose-ascend :where(code):not(:where(pre *))::before, .prose-ascend :where(code):not(:where(pre *))::after { content: none; }
+/* A word, link or inline-code token longer than its line breaks rather than widening the page on a
+   phone. break-word, not anywhere: it leaves min-content widths alone, so table columns keep their
+   widths and a table too wide for the screen scrolls in its own box, as fenced blocks (white-space: pre) do. */
+.prose-ascend { overflow-wrap: break-word; }
 .prose-ascend :where(code):not(:where(pre *)) { background: var(--bg-elev-2); padding: 0.1em 0.35em; border-radius: 0.3em; font-size: 0.9em; }
 .prose-ascend pre { border: 1px solid var(--border); border-radius: 0.75rem; font-size: 0.85rem; line-height: 1.55; }
 .prose-ascend table { display: block; overflow-x: auto; font-size: 0.9em; }
