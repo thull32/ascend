@@ -230,7 +230,12 @@ Fields that differ from the Python and JavaScript form:
   `exercise_test` to test only the exported API). There is no `entry` and no `tests` list.
 - `lints` (optional) adds lints to the defaults for the learner's file. The defaults are rustc's warnings
   and `clippy::all` for Rust, `go vet` and staticcheck's default checks for Go. Add a lint by name when
-  it is the point of the exercise (`clippy::unwrap_used`, `clippy::clone_on_ref_ptr`).
+  it is the point of the exercise (`clippy::unwrap_used`, `clippy::clone_on_ref_ptr`). Any `allow` or
+  `expect` attribute in the learner's Rust (`#![allow(clippy::all)]`, `#[expect(dead_code)]`, through
+  `cfg_attr` or a macro), and any staticcheck `//lint:ignore` or `//lint:file-ignore` directive in their
+  Go, is itself a warning that fails the lint check, so neither a starter nor a solution may contain one.
+  Attributes inside a dependency's macros and derives (`tokio::select!`, `#[derive(Deserialize)]`) are
+  theirs and are fine.
 - `forbid` (optional) is a list of `{pattern, message}`: a regular expression matched against the
   learner's file with comments removed (string literals are kept as written, so a rule can match an
   import path such as `"sync/atomic"`), and what to tell them when it matches. Patterns use the
