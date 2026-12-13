@@ -926,7 +926,7 @@ time_limit_ms: 3000
 
 ```quiz
 - q: |-
-    `main` calls `load()`, which fails because `settings.toml` does not exist. What does it print?
+    A function returning `Result<String, LoadError>` runs `fs::read_to_string("settings.toml")?` and the file does not exist. What does `print_chain` print for the error?
 
     ```rust
     #[derive(Debug, thiserror::Error)]
@@ -935,7 +935,7 @@ time_limit_ms: 3000
         Read(#[from] std::io::Error),
     }
 
-    fn print_chain(e: &dyn std::error::Error) {
+    pub fn print_chain(e: &dyn std::error::Error) {
         print!("{e}");
         let mut s = e.source();
         while let Some(c) = s { print!(": {c}"); s = c.source(); }
@@ -948,7 +948,9 @@ time_limit_ms: 3000
 - q: |-
     Which of these attributes fails to compile?
 
-    ```rust
+    ```rust fails
+    use std::{error::Error, io, num::ParseIntError, path::PathBuf};
+
     #[derive(Debug, thiserror::Error)]
     pub enum ConfigError {
         #[error("could not read {}", .path.display())]
@@ -978,16 +980,16 @@ time_limit_ms: 3000
     pub enum SyncError {
         #[error("remote rejected the batch")]
         Rejected { status: u16 },                        // 1
-        #[error("could not reach the remote")]
-        Transport(#[from] reqwest::Error),               // 2
+        #[error("could not decode the remote's reply")]
+        Decode(#[from] serde_json::Error),               // 2
         #[error("batch {id} is too large")]
         TooLarge { id: u64, size: usize },               // 3
     }
     ```
-  options: ["Line 1: a status code belongs in the message, not a field", "Line 2: it makes reqwest part of this crate's public API", "Line 3: the message should end with a full stop", "None: with `#[non_exhaustive]`, every variant can change freely"]
+  options: ["Line 1: a status code belongs in the message, not a field", "Line 2: it makes serde_json part of this crate's public API", "Line 3: the message should end with a full stop", "None: with `#[non_exhaustive]`, every variant can change freely"]
   answer: 1
   explanation: >-
-    A public variant holding reqwest::Error, plus the From impl #[from] generates, puts reqwest in the public API (API Guidelines, C-STABLE): a major reqwest release forces a major release here. Box the source as Box<dyn Error + Send + Sync> or hide it behind an opaque type with predicates. non_exhaustive lets you add variants, not change existing ones; messages are lowercase without trailing punctuation.
+    A public variant holding serde_json::Error, plus the From impl #[from] generates, puts serde_json in the public API (API Guidelines, C-STABLE): a major serde_json release forces a major release here. Box the source as Box<dyn Error + Send + Sync> or hide it behind an opaque type with predicates. non_exhaustive lets you add variants, not change existing ones; messages are lowercase without trailing punctuation.
 - q: >-
     You maintain a JSON-like parser library. Callers either print the error or, in streaming code, check whether the input simply ended too early so they can wait for more bytes. Which public error design fits best?
   options: ["A public enum with one variant per grammar rule that can fail", "An opaque struct with `line()`, `column()` and an `is_eof()` predicate", "`Box<dyn Error + Send + Sync>`, so the parser can change freely", "`String` messages, since callers mostly print them anyway"]
@@ -995,22 +997,27 @@ time_limit_ms: 3000
   explanation: >-
     Callers make exactly one decision (wait for more input or give up), and every failure shares a position, which is the case for a struct with private internals and accessors; serde_json's Error with line(), column() and classify() is that design. An enum per grammar rule exposes internals nobody branches on and makes every grammar change a breaking one. A bare box or a String removes the one question callers need answered.
 - q: |-
-    An application compiles this against your library. What happens?
+    What happens when you build this?
 
-    ```rust
-    // In your library:
+    ```rust fails
+    use std::error::Error;
+
     #[derive(Debug, thiserror::Error)]
-    #[error("unknown sku `{0}`")]
-    pub struct UnknownSku(pub std::rc::Rc<str>);
+    #[error("the pricing service failed")]
+    pub struct PricingError {
+        source: Box<dyn Error>,
+    }
 
-    // In the application:
-    fn check_all(skus: &[Rc<str>]) -> anyhow::Result<()> {
-        for s in skus { lib::check(s)?; }
-        Ok(())
+    pub fn price(sku: &str) -> Result<u64, PricingError> {
+        sku.parse().map_err(|e| PricingError { source: Box::new(e) })
+    }
+
+    pub fn total(skus: &[&str]) -> anyhow::Result<u64> {
+        skus.iter().map(|s| Ok(price(s)?)).sum()
     }
     ```
-  options: ["It compiles: anyhow accepts any type that implements Error", "It fails: `?` cannot convert, because `Rc<str>` is not `Send` or `Sync`", "It compiles, but panics if the error crosses a thread", "It fails: thiserror refuses to derive Error for a type holding an Rc"]
+  options: ["It compiles: `?` converts any type that implements `Error` into `anyhow::Error`", "It fails: `?` cannot convert, because `PricingError` is not `Send` or `Sync`", "It compiles, but `total` panics if the error is sent to another thread", "It fails: thiserror cannot derive `Error` for a struct holding a `Box<dyn Error>`"]
   answer: 1
   explanation: >-
-    anyhow::Error requires Error + Send + Sync + 'static, so From<UnknownSku> for anyhow::Error does not exist and rustc reports E0277 for Send and for Sync. The library compiled fine, which is why the API Guidelines' C-GOOD-ERR asks error types to be Send and Sync: the failure shows up in the caller's build. Own the data (String) instead.
+    anyhow::Error requires Error + Send + Sync + 'static, and PricingError holds a Box<dyn Error>, which is neither Send nor Sync, so From<PricingError> for anyhow::Error does not exist and rustc reports E0277 twice. The derive itself is fine, which is the trap: the library compiles and its callers' builds fail. The API Guidelines' C-GOOD-ERR asks error types to be Send and Sync; box sources as Box<dyn Error + Send + Sync>.
 ```
