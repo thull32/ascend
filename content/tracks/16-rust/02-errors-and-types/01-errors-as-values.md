@@ -211,7 +211,7 @@ In step 6 the `From::from` call does nothing, because the error is already a `Li
 
 Read a file inside a function that returns your own error type, and `?` stops compiling:
 
-```rust
+```rust fails
 use std::fs;
 use std::path::Path;
 
@@ -308,7 +308,7 @@ So the rule is: implement `From` when the conversion needs nothing from the call
 
 The same mechanism explains why `?` compiles anywhere the return type is `Box<dyn Error>`: the standard library implements `From<E> for Box<dyn Error>` for every `E: Error`. The conversion always succeeds, and the caller gets back something it can only print or downcast. The boxed form also fails to cross threads, which surprises people the first time they `tokio::spawn` a function that returns one (output abridged):
 
-```rust
+```rust fails
 use std::error::Error;
 
 async fn price_cents(sku: &str) -> Result<u64, Box<dyn Error>> {
@@ -316,7 +316,7 @@ async fn price_cents(sku: &str) -> Result<u64, Box<dyn Error>> {
     Ok(n * 100)
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     let handle = tokio::spawn(async { price_cents("A-7").await });
     println!("{:?}", handle.await);
@@ -325,7 +325,7 @@ async fn main() {
 
 ```text
 error[E0277]: `dyn std::error::Error` cannot be sent between threads safely
-   --> examples/box_send.rs:10:31
+   --> src/main.rs:10:31
     |
  10 |     let handle = tokio::spawn(async { price_cents("A-7").await });
     |                  ------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `dyn std::error::Error` cannot be sent between threads safely
@@ -530,10 +530,10 @@ half-done transfer: [70, 50]
 
 The data under the lock sums to 120: the debit happened and the credit did not. The `Mutex` documentation's "Poisoning" section describes the convention: most code unwraps `lock()`, so a panic in one thread propagates to the others "to ensure that a possibly invalid invariant is not witnessed". That is the one `unwrap` the standard library itself recommends.
 
-Tokio adds its own boundary. Every task runs inside the runtime's equivalent of `catch_unwind`, so a panicking task does not take its worker thread down; the `JoinHandle` documentation says panics in a spawned task "are caught by Tokio", and awaiting the handle yields a `JoinError` whose `is_panic()` is true (Tokio 1.54.2):
+Tokio adds its own boundary. Every task runs inside the runtime's equivalent of `catch_unwind`, so a panicking task does not take the runtime's thread down; the `JoinHandle` documentation says panics in a spawned task "are caught by Tokio", and awaiting the handle yields a `JoinError` whose `is_panic()` is true (Tokio 1.54.2):
 
 ```rust
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     let worker = tokio::spawn(async {
         let batch: Vec<u64> = Vec::new();
@@ -551,11 +551,11 @@ async fn main() {
 ```
 
 ```text
-thread 'tokio-rt-worker' (216489) panicked at examples/task_panic.rs:5:14:
+thread 'main' (443850) panicked at src/main.rs:5:14:
 index out of bounds: the len is 0 but the index is 0
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 other tasks keep running
-worker panicked: task 33 panicked with message "index out of bounds: the len is 0 but the index is 0"
+worker panicked: task 1 panicked with message "index out of bounds: the len is 0 but the index is 0"
 ```
 
 If nobody holds the handle, the task is detached and the stderr line above is the only trace of the panic. Go behaves the other way: an unrecovered panic in a goroutine you started kills the whole process ([Go essentials](/learn/senior-craft/languages-for-senior-engineers/go-essentials)).
@@ -587,7 +587,7 @@ The written-down consensus is broad.
 
 Three disagreements are live.
 
-**How hard to ban `unwrap`.** Andrew Gallant (the author of ripgrep and the `regex` crate) argues in "Using unwrap() in Rust is Okay" (2022) that a panic signals a bug, that `unwrap` is fine wherever its failure would be one, and that linting it is not worth the cost, partly because indexing and arithmetic panic too. That last point is stronger than it looks: with `unwrap_used`, `expect_used`, `panic` and `indexing_slicing` all enabled on clippy 0.1.98, `env["TIMEOUT_SECS"]` on a `HashMap` still compiled without a warning and panicked at run time on a missing key. On the other side are teams whose post-mortems name an `unwrap` (the production section below has one).
+**How hard to ban `unwrap`.** Andrew Gallant (the author of ripgrep and the `regex` crate) argues in ["Using unwrap() in Rust is Okay"](https://burntsushi.net/unwrap/) (2022) that a panic signals a bug, that `unwrap` is fine wherever its failure would be one, and that linting it is not worth the cost, partly because indexing and arithmetic panic too. That last point is stronger than it looks: with `unwrap_used`, `expect_used`, `panic` and `indexing_slicing` all enabled on clippy 0.1.98, `env["TIMEOUT_SECS"]` on a `HashMap` still compiled without a warning and panicked at run time on a missing key. On the other side are teams whose post-mortems name an `unwrap` (the production section below has one).
 
 **`expect` or `unwrap` with a comment.** The Book and the standard library prefer `expect`. Gallant prefers `expect` too, but calls many messages noise and uses `unwrap` when the reason is obvious from the line itself.
 
@@ -623,7 +623,7 @@ allow-unwrap-in-tests = true
 
 ## How it fails in production
 
-**Symptom: HTTP 5xx across a whole fleet, every node at once, logging `thread fl2_worker_thread panicked: called Result::unwrap() on an Err value`.** This is Cloudflare's outage of 18 November 2025, from its post-mortem "Cloudflare outage on November 18, 2025". Diagnosis: a database permissions change made the query that generates a bot-management feature file return duplicate rows, and the file doubled in size. The new FL2 proxy preallocates memory for at most 200 features (about 60 were in use); the oversized file exceeded the limit, the bot-management module returned an error, and, as the logged message shows, the code that received it called `unwrap`. The older proxy, fed the same file, kept serving with every bot score at zero. Main impact lasted from 11:20 to 14:30 UTC. The fix the post-mortem lists first is the lesson of this section: harden ingestion of Cloudflare-generated configuration files the same way as user input. Data from another system is input. Validate it, keep serving with the last known good version when it is bad, and alert.
+**Symptom: HTTP 5xx across a whole fleet, every node at once, logging `thread fl2_worker_thread panicked: called Result::unwrap() on an Err value`.** This is Cloudflare's outage of 18 November 2025, from its post-mortem ["Cloudflare outage on November 18, 2025"](https://blog.cloudflare.com/18-november-2025-outage/) (2025). Diagnosis: a database permissions change made the query that generates a bot-management feature file return duplicate rows, and the file doubled in size. The new FL2 proxy preallocates memory for at most 200 features (about 60 were in use); the oversized file exceeded the limit, the bot-management module returned an error, and, as the logged message shows, the code that received it called `unwrap`. The older proxy, fed the same file, kept serving with every bot score at zero. Main impact lasted from 11:20 to 14:30 UTC. The fix the post-mortem lists first is the lesson of this section: harden ingestion of Cloudflare-generated configuration files the same way as user input. Data from another system is input. Validate it, keep serving with the last known good version when it is bad, and alert.
 
 **Symptom: a background consumer stops; queue depth climbs for hours; the structured logs show no error.** Diagnosis: a panic in a spawned task whose `JoinHandle` was dropped. Tokio caught it, the task ended, and the only trace was one unstructured line on stderr, which the log pipeline dropped or nobody searched. Fix: own every task. Keep handles in a `JoinSet` or a supervisor loop that logs each `JoinError` and restarts the worker, and install a panic hook (`std::panic::set_hook`) that reports through `tracing` like every other error. A service that would rather restart than run degraded can use `panic = "abort"` and let the orchestrator restart it.
 
@@ -1028,10 +1028,10 @@ time_limit_ms: 3000
   explanation: >-
     The try propagation expression returns Err(From::from(e)), so it needs a From<ParseIntError> impl for AppError, and rustc reports E0277 with the note that `?` performs a conversion using the From trait. The compiler never picks a variant by its field type; that is what writing the From impl, or map_err(AppError::Parse), decides. Nothing here panics, and `?` works on Result in a function returning Result.
 - q: |-
-    On a multi-threaded Tokio runtime, what does this print?
+    What does this print?
 
     ```rust
-    #[tokio::main]
+    #[tokio::main(flavor = "current_thread")]
     async fn main() {
         let a = tokio::spawn(async {
             let v: Vec<u8> = Vec::new();
@@ -1045,7 +1045,7 @@ time_limit_ms: 3000
   options: ["`7`, then `true`, with the panic message on stderr", "Nothing: the process exits with status 101 at the panic", "`7`, then main itself panics when it awaits the first task", "It does not compile, because indexing an empty Vec is rejected"]
   answer: 0
   explanation: >-
-    Tokio catches a panic inside a spawned task, so the worker thread survives, the other task completes, and awaiting the panicked task's handle gives a JoinError whose is_panic() is true. The panic hook still prints its message to stderr. Exit status 101 is what a panic in the main thread does; it would happen here only if main unwrapped a.await. Indexing is checked at run time, not compile time.
+    Tokio catches a panic inside a spawned task, so the runtime keeps running, the other task completes, and awaiting the panicked task's handle gives a JoinError whose is_panic() is true. The panic hook still prints its message to stderr. Exit status 101 is what an uncaught panic in main does; it would happen here only if main unwrapped a.await. Indexing is checked at run time, not compile time.
 - q: |-
     Reviewing this function, which line do you ask to change first?
 
