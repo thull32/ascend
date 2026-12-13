@@ -12,6 +12,7 @@ pub mod module_preferences;
 pub mod quiz_attempts;
 pub mod sessions;
 pub mod submissions;
+pub mod track_enrolments;
 pub mod users;
 
 pub mod prelude {
@@ -26,5 +27,6 @@ pub mod prelude {
     pub use super::quiz_attempts::Entity as QuizAttempts;
     pub use super::sessions::Entity as Sessions;
     pub use super::submissions::Entity as Submissions;
+    pub use super::track_enrolments::Entity as TrackEnrolments;
     pub use super::users::Entity as Users;
 }

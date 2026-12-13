@@ -6,6 +6,7 @@ pub mod admin;
 pub mod audio;
 pub mod comments;
 pub mod digest;
+pub mod electives;
 pub mod funnel;
 pub mod grading;
 pub mod interviews;

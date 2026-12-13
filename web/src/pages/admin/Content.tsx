@@ -62,7 +62,7 @@ function TrackRow({ track, filter }: { track: ContentReport["tracks"][number]; f
         {expanded ? <ChevronDown className="h-4 w-4 text-muted" /> : <ChevronRight className="h-4 w-4 text-muted" />}
         <span className="font-medium">{track.title}</span>
         <span className="text-xs text-muted">
-          phase {track.phase} · {track.modules.length} modules · {track.lesson_count} lessons · {Math.round(track.estimated_hours)} h
+          {track.phase === null ? "elective" : `phase ${track.phase}`} · {track.modules.length} modules · {track.lesson_count} lessons · {Math.round(track.estimated_hours)} h
         </span>
         <span className="ml-auto text-xs text-muted tabular-nums">
           {fmt(started)} starts · {fmt(completed)} completions

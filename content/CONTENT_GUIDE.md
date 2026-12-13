@@ -98,14 +98,25 @@ slug: data-structures
 title: Core Data Structures
 description: One sentence. What you can do after this track.
 icon: layers            # lucide icon name (see below)
-phase: 2                # 1..6, see OUTLINE.md
+phase: 2                # 1..6, see OUTLINE.md; required unless elective
+elective: false         # optional, default false (see below)
 ---
 Intro paragraph(s) in Markdown: what this track covers, why it matters for
 the senior bar, how it connects to other tracks.
 ```
 
 Icons: `compass, layers, cpu, git-branch, network, database, server, workflow,
-brain, sparkles, briefcase, book, shield, activity, box`.
+brain, sparkles, briefcase, book, shield, activity, box, code, terminal`.
+
+**Elective tracks.** `elective: true` marks a track not every learner wants,
+such as a language track (Rust, Go). An elective has **no `phase`** (setting
+one is an error, as is omitting `phase` on a core track): it is listed on its
+own under "Languages and electives" on the curriculum page and under
+"Electives" on the roadmap, and stays out of the roadmap's phases, remaining
+hours and next lesson. A learner who enrols (`PUT /api/electives/<track>`) sees
+its next lesson there. Its lessons link previous/next only among themselves,
+so the core path never runs into an elective. Give it the next free `<nn>`
+prefix like any track; module prerequisites may point into the core tracks.
 
 ### module.md
 ```yaml

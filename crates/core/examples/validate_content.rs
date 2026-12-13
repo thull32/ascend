@@ -7,10 +7,11 @@ fn main() {
     match load_curriculum(&ContentSource::Disk(dir.into())) {
         Ok(c) => {
             for t in &c.tracks {
+                let phase = t.phase.map_or_else(|| "elective".to_string(), |p| format!("phase {p}"));
                 println!(
-                    "track {:<28} phase {} modules {:>2} lessons {:>3} ~{:>5.1}h",
+                    "track {:<28} {:<8} modules {:>2} lessons {:>3} ~{:>5.1}h",
                     t.slug,
-                    t.phase,
+                    phase,
                     t.modules.len(),
                     t.lesson_count,
                     t.estimated_hours

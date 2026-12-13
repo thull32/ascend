@@ -34,7 +34,10 @@ export interface TrackOverview {
   title: string;
   description: string;
   icon: string;
-  phase: number;
+  /** null for an elective track, which sits outside the phases. */
+  phase: number | null;
+  /** Electives (language tracks, say) stay off the roadmap until the learner enrols. */
+  elective: boolean;
   lesson_count: number;
   estimated_hours: number;
   modules: ModuleOverview[];
@@ -203,7 +206,28 @@ export interface Roadmap {
   phases: { phase: number; title: string; modules: RoadmapModule[] }[];
   remaining_hours: number;
   weeks_at_current_pace: number;
-  next_lesson: { slug: string; title: string; module_title: string } | null;
+  next_lesson: RoadmapNext | null;
+  electives: RoadmapElective[];
+}
+
+export interface RoadmapNext {
+  slug: string;
+  title: string;
+  module_title: string;
+}
+
+export interface RoadmapElective {
+  track_slug: string;
+  track_title: string;
+  description: string;
+  icon: string;
+  enrolled: boolean;
+  estimated_hours: number;
+  lesson_count: number;
+  completed: number;
+  modules: RoadmapModule[];
+  /** Only once enrolled. */
+  next_lesson: RoadmapNext | null;
 }
 
 export interface QuizPublicQuestion {
