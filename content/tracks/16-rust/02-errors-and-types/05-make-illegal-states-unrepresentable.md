@@ -1010,8 +1010,8 @@ time_limit_ms: 3000
         }
     }
     ```
-  options: ["It fails with E0004, since `Enterprise` is missing from the `match`", "It compiles, and `Enterprise` customers silently get 10 seats", "It compiles, then panics the first time `seats` gets `Enterprise`", "It compiles, but rustc warns that the `_` arm now covers a new variant"]
-  answer: 1
+  options: ["It compiles, then panics the first time `seats` gets `Enterprise`", "It fails with E0004, since `Enterprise` is missing from the `match`", "It compiles, but rustc warns that the `_` arm now covers a new variant", "It compiles, and `Enterprise` customers silently get 10 seats"]
+  answer: 3
   explanation: >-
     The wildcard arm already covers every variant other than Free, including ones added later, so the match stays exhaustive and the compiler has nothing to report. rustc gives no warning for it; clippy's wildcard_enum_match_arm (restriction) would. Listing Pro and Team explicitly would have turned the new variant into an E0004 at this match. Nothing panics: the wildcard is a real arm.
 - q: |-
@@ -1033,8 +1033,8 @@ time_limit_ms: 3000
         }
     }
     ```
-  options: ["The derived `Deserialize`, which builds an `Email` without calling `parse`", "The tuple field, which is public because the struct itself is `pub`", "`raw.to_lowercase()`, which can remove the `@` from some addresses", "`then`, which builds the `Email` before `contains` has been checked"]
-  answer: 0
+  options: ["`raw.to_lowercase()`, which can remove the `@` from some addresses", "The derived `Deserialize`, which builds an `Email` without calling `parse`", "The tuple field, which is public because the struct itself is `pub`", "`then`, which builds the `Email` before `contains` has been checked"]
+  answer: 1
   explanation: >-
     Derived Deserialize builds Email from any JSON string without calling parse, so a request body bypasses the check. #[serde(try_from = "String")] with a TryFrom impl routes deserialisation through the parser. The tuple field is private (it has no pub of its own), to_lowercase never removes characters, and bool::then runs its closure only when the condition is true.
 - q: |-
@@ -1052,8 +1052,8 @@ time_limit_ms: 3000
         );
     }
     ```
-  options: ["`8 8`, since every `Option` needs a separate tag field", "`4 4`, since the compiler packs the tag into unused bits", "`8 4`, since zero is free to represent `None`", "`5 4`, since the tag of a plain `Option` takes one byte"]
-  answer: 2
+  options: ["`8 4`, since zero is free to represent `None`", "`8 8`, since every `Option` needs a separate tag field", "`5 4`, since the tag of a plain `Option` takes one byte", "`4 4`, since the compiler packs the tag into unused bits"]
+  answer: 0
   explanation: >-
     Every bit pattern of a u32 is a valid value, so Option<u32> needs a separate tag, padded to the 4-byte alignment: 8 bytes. NonZero<u32> can never be zero, so Option uses the zero pattern for None and stays 4 bytes, which the NonZero documentation guarantees. Sizes are always multiples of the alignment, which rules out 5.
 - q: |-
@@ -1068,14 +1068,14 @@ time_limit_ms: 3000
         notify(42, 7, false, true);
     }
     ```
-  options: ["Nothing: clippy's `fn_params_excessive_bools` would flag a real problem", "Swap the order of the two ids so that the order comes before the user", "Combine the two flags into one `u8` bit field to keep the signature short", "Newtypes for the two ids and named enums for urgency and channel"]
+  options: ["Swap the order of the two ids so that the order comes before the user", "Combine the two flags into one `u8` bit field to keep the signature short", "Nothing: clippy's `fn_params_excessive_bools` would flag a real problem", "Newtypes for the two ids and named enums for urgency and channel"]
   answer: 3
   explanation: >-
     Two u64 ids and two bools are four arguments that can be swapped without a compile error, and the call site says nothing about what false and true mean. UserId and OrderId newtypes make a swap an E0308, and enums such as Urgency and Channel name each choice (C-NEWTYPE, C-CUSTOM-TYPE). fn_params_excessive_bools fires only above three bools, so its silence proves nothing; reordering or packing bits keeps the blindness.
 - q: >-
     Orders are stored in Postgres with a status column. A teammate proposes Order<Pending>, Order<Paid> and Order<Shipped> typestate types so that ship() exists only on Order<Paid>. What is the strongest objection?
-  options: ["Zero-sized type parameters add a word to each order in memory", "The state comes from data, so loading needs a match on the column anyway", "Rust cannot implement a method for only one instantiation of a type", "Typestate types cannot implement Serialize or Deserialize with serde"]
-  answer: 1
+  options: ["Typestate types cannot implement Serialize or Deserialize with serde", "Zero-sized type parameters add a word to each order in memory", "Rust cannot implement a method for only one instantiation of a type", "The state comes from data, so loading needs a match on the column anyway"]
+  answer: 3
   explanation: >-
     A row's status is known only at run time, so the repository has to match on it to decide which Order<S> to build, and callers that handle orders of any status need an enum wrapping the three types anyway: an enum with extra steps. Typestate pays off when the state changes only through method calls in one code path. Marker types are zero-sized, impl Order<Paid> is ordinary Rust, and serde works on generic types.
 ```

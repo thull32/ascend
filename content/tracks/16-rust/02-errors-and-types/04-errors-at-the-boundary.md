@@ -1085,8 +1085,8 @@ time_limit_ms: 3000
     ```
 
     `ApiError`'s `IntoResponse` answers every error with a JSON body `{"code", "message"}`.
-  options: ["A 400 from `ApiError` with code `bad_request`, since `?` converts the failure", "Axum's plain-text 400, because the extractor fails before the handler runs", "A 500 from `ApiError`, since the body error has no `From` impl to use", "A 422 with an empty body, which is axum's default for any extractor failure"]
-  answer: 1
+  options: ["A 500 from `ApiError`, since the body error has no `From` impl to use", "A 400 from `ApiError` with code `bad_request`, since `?` converts the failure", "Axum's plain-text 400, because the extractor fails before the handler runs", "A 422 with an empty body, which is axum's default for any extractor failure"]
+  answer: 2
   explanation: >-
     Extractors run before the handler, and a failed extractor's Rejection is itself the response, so ApiError never sees it. axum returns 400 with a text/plain message for unparseable JSON (422 is for well-formed JSON of the wrong shape). Wrapping Json in an extractor whose Rejection is ApiError, or taking Result<Json<T>, JsonRejection>, brings it into the shape.
 - q: |-
@@ -1104,20 +1104,20 @@ time_limit_ms: 3000
     }
     // in into_response: other => (status, Json(body(other.to_string())))
     ```
-  options: ["`#[error(transparent)]`, which makes the 500's message the cause's text", "`#[from] anyhow::Error`, since `From` impls on error types are never allowed", "`NotFound(u64)`, which should hold the whole order rather than its id", "`#[derive(Debug)]`, which should be removed so the error cannot be logged"]
-  answer: 0
+  options: ["`NotFound(u64)`, which should hold the whole order rather than its id", "`#[derive(Debug)]`, which should be removed so the error cannot be logged", "`#[from] anyhow::Error`, since `From` impls on error types are never allowed", "`#[error(transparent)]`, which makes the 500's message the cause's text"]
+  answer: 3
   explanation: >-
     transparent forwards Display (and source) to the anyhow error, so the default arm's to_string() puts the database or upstream text in the response. A fixed #[error("internal error")] with the report as #[source], and a literal message in the internal arm, keep it out. A From<anyhow::Error> impl is the usual way to make service failures internal; an id is the right payload for a not-found; Debug is what the log needs.
 - q: >-
     A service logs errors with tracing::error!(error = &e as &dyn Error, "request failed") and uses tracing-subscriber's JSON formatter in production. The error's source() chain has three levels. What does the log line contain?
-  options: ["All three messages, joined with a colon, in the `error` field", "The outermost message only, in the `error` field", "All three, as an `error.sources` list beside the `error` field", "The error's Debug representation, with every source nested"]
-  answer: 1
+  options: ["All three messages, joined with a colon, in the `error` field", "The error's Debug representation, with every source nested", "The outermost message only, in the `error` field", "All three, as an `error.sources` list beside the `error` field"]
+  answer: 2
   explanation: >-
     In tracing-subscriber 0.3.23 the compact and full formatters implement record_error and print error.sources=[...], but the JSON formatter falls back to the default, which records the Display of the outermost error only. Recording the chain explicitly as a field, or formatting an anyhow::Error with {:#}, does not depend on the formatter.
 - q: >-
     A pool of database connections is exhausted, and acquiring one times out after 30 seconds. Which response does the boundary send, and what does it tell callers?
-  options: ["500, since a failure inside the server is always an internal error", "503 with Retry-After, saying the same request should work after a wait", "429 with Retry-After, saying this client has sent too many requests", "504, since the database is an upstream that timed out on the server"]
-  answer: 1
+  options: ["504, since the database is an upstream that timed out on the server", "429 with Retry-After, saying this client has sent too many requests", "500, since a failure inside the server is always an internal error", "503 with Retry-After, saying the same request should work after a wait"]
+  answer: 3
   explanation: >-
     RFC 9110 defines 503 as a temporary overload likely to be alleviated after some delay, and it may carry Retry-After. That tells retry libraries to back off rather than give up or retry at once. 429 blames one client for a server-wide condition; 504 is for a gateway waiting on an upstream server, not for a local pool; a 500 says nothing about whether waiting helps.
 - q: |-
@@ -1140,7 +1140,7 @@ time_limit_ms: 3000
         Ok(Json(library().book(id)?))
     }
     ```
-  options: ["A, because each status is visible where the handler can be read", "B, as long as `ApiError` maps every variant in one `IntoResponse` impl", "A, because B cannot log the cause of a 500 without a second handler", "B, but only if `ApiError` also implements `Serialize` for its body"]
+  options: ["A, because each status is visible where the handler can be read", "B, as long as `ApiError` maps every variant in one `IntoResponse` impl", "B, but only if `ApiError` also implements `Serialize` for its body", "A, because B cannot log the cause of a 500 without a second handler"]
   answer: 1
   explanation: >-
     B keeps the handler to its happy path and puts the status decision in one exhaustive place, so the same failure cannot map differently in two handlers and the cause is logged once at the boundary. A repeats the mapping in every handler and logs without request context. Logging does not need a second handler; serialising the error type itself would invite leaking its fields, so the body is a separate struct.
