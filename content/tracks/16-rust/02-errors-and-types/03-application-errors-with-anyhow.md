@@ -818,14 +818,14 @@ time_limit_ms: 3000
         println!("{err}");
     }
     ```
-  options: ["`loading configuration`", "`loading configuration: parsing the port: invalid digit found in string`", "`invalid digit found in string`", "`Error: loading configuration` followed by a `Caused by:` list"]
+  options: ["`loading configuration`", "`Error: loading configuration` followed by a `Caused by:` list", "`loading configuration: parsing the port: invalid digit found in string`", "`invalid digit found in string`"]
   answer: 0
   explanation: >-
     Display ({}) prints only the outermost layer of an anyhow::Error, here the last context added. {:#} prints the whole chain joined with colons, and {:?} prints the "Caused by:" report that main shows when it returns Err. Logging with {} is how alerts end up saying only "loading configuration".
-- q: |-
+- q: >-
     A CLI's `main` returns `anyhow::Result<()>` and fails at `.context("loading configuration")` on a missing file. What does the process do?
-  options: ["Prints `Error: loading configuration` and a `Caused by:` list to stderr, exits with status 1", "Prints `loading configuration: No such file or directory` to stdout, exits with status 0", "Panics with the error's message and exits with status 101", "Prints the error's `Display` form to stderr, exits with status 2"]
-  answer: 0
+  options: ["Prints `loading configuration: No such file or directory` to stdout, exits with status 0", "Panics with the error's message and exits with status 101", "Prints the error's `Display` form to stderr, exits with status 2", "Prints `Error: loading configuration` and a `Caused by:` list to stderr, exits with status 1"]
+  answer: 3
   explanation: >-
     The standard library implements Termination for Result<T, E: Debug>: on Err it writes "Error: " and the Debug form to stderr and returns EXIT_FAILURE, which is 1 on Linux. anyhow's Debug is the multi-line report with the cause chain (and a backtrace when enabled). Status 101 is a panic in the main thread, which this is not.
 - q: |-
@@ -847,8 +847,8 @@ time_limit_ms: 3000
         Ok(settings)
     }
     ```
-  options: ["Line 1: `context` with a `format!` should be `with_context`", "Line 2: it flattens the parser's error into text, losing the cause", "Line 3: `ensure!` should be an `if` with `return Err(anyhow!(…))`", "None: all three produce the same `{:#}` chain"]
-  answer: 1
+  options: ["Line 1: `context` with a `format!` should be `with_context`", "Line 3: `ensure!` should be an `if` with `return Err(anyhow!(…))`", "Line 2: it flattens the parser's error into text, losing the cause", "None: all three produce the same `{:#}` chain"]
+  answer: 2
   explanation: >-
     anyhow!("…: {e}") turns the parser's error into a string, so it can no longer be downcast and the chain is fixed text; .context("parsing settings") keeps it as the source. Line 1 is also worth a comment, since format! runs on every successful call (about 22 ns here against under 1 ns for with_context), but it loses nothing. ensure! is exactly the idiomatic form of that check.
 - q: |-
@@ -869,8 +869,8 @@ time_limit_ms: 3000
         println!("{}", err.downcast_ref::<io::Error>().is_some());
     }
     ```
-  options: ["`true false`", "`true true`", "`false true`", "`false false`"]
-  answer: 0
+  options: ["`false false`", "`true true`", "`false true`", "`true false`"]
+  answer: 3
   explanation: >-
     anyhow guarantees that after context C is attached to an error E, the result downcasts to C or E, so FetchError is found. The io::Error is FetchError's own source, a level anyhow did not create, and downcast_ref does not walk the source() chain; err.chain().find_map(|e| e.downcast_ref::<io::Error>()) would find it. Decisions that depend on this are fragile, which is why they belong where the type is still known.
 - q: >-

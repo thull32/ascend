@@ -107,6 +107,9 @@ Go
 - Uber's Go style guide: `https://github.com/uber-go/guide/blob/master/style.md` (one company's
   conventions; say so when you cite it)
 
+Standards. An RFC may be cited by number and section and linked as
+`https://www.rfc-editor.org/rfc/rfc<number>` (for example RFC 9457 for problem details).
+
 Essays and post-mortems. Some of the community's positions live in an essay by a maintainer or in an
 organisation's own incident report, not in a manual. You may name one in the prose with its author, title
 and year, and link it, when you have opened it and it is the primary source for the claim (the author
@@ -148,6 +151,12 @@ reproduced, and make its first line `// aux: <what it measures or produces>`. It
 rest.
 
 Words after the language in the fence's info string change the check:
+
+- ```` ```rust repo:crates/api/src/error.rs ```` — the block quotes this repository's own code (the
+  Rust track reads this app's backend as its worked example). It must appear in that file exactly, as
+  consecutive lines, and is not compiled separately. When the file changes, the check fails and the
+  lesson is updated: a lesson never quotes code that is no longer there. Works for any language
+  (`ts repo:web/src/lib/api.ts`).
 
 - ```` ```rust fails ```` and ```` ```go fails ```` — the block must *not* compile (on its own, or as
   an excerpt of an example file named `<name>.fails.rs` or `<name>.fails.go`, which must not compile).
@@ -244,8 +253,9 @@ Designing the gate for "Make it idiomatic":
   also test that `Close` returns promptly, so a ticker polling a flag fails too.
 - Then try to beat your own gate with the laziest edit that would satisfy it (replace every `unwrap`
   with `expect("checked above")`, wrap the loop in a helper). If that passes, the gate is not the
-  idiom: add a `forbid` rule for the shape that must go, or a test that only the idiomatic version
-  satisfies.
+  idiom: add a `forbid` rule for the shape that must go, or a test that the lazy edit fails. Such a
+  test must still pass on the starter (in this kind of exercise the starter passes every test); if the
+  only way to tell the idiom from the habit is a test the starter fails, the exercise is a "Fix it".
 - Everything the gate checks is stated in the prompt, in a reviewer's words ("no `contains_key` check
   followed by a lookup"). A learner must never fail a rule they could not have known about.
 
