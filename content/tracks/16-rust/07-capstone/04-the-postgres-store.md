@@ -29,7 +29,7 @@ test_jobs_and_keys_survive_a_restart (m3_store.RestartTest.test_jobs_and_keys_su
 test_a_slow_claim_does_not_hold_up_another (m3_store.SkipLockedTest.test_a_slow_claim_does_not_hold_up_another) ... ok
 
 ----------------------------------------------------------------------
-Ran 8 tests in 11.403s
+Ran 8 tests in 11.575s
 
 OK
 ```
@@ -40,7 +40,7 @@ The build usually takes 6 to 10 hours for someone who has done milestone 2; that
 
 ### Where does the state machine live: in SQL, or in Rust?
 
-[Domain and errors](/learn/rust/capstone/domain-and-errors) put every transition in `job.rs` as a method that refuses an illegal move. With a database there is a tempting alternative: one conditional statement per transition, `UPDATE jobs SET ... WHERE id = $1 AND state = 'running' AND worker = $2 AND lease_expires_at > $3 RETURNING *`. One round trip and no lock held between statements. The cost is that the rules now exist twice, in Rust for the memory store and in SQL for Postgres, and they drift; and when the update touches no row you no longer know whether the job is missing (404) or held by someone else (409), so you query again. The other shape locks the row (`SELECT ... FOR UPDATE`), calls the same Rust method the memory store calls, and saves what it changed, in one transaction. It costs four round trips (`BEGIN`, select, update, `COMMIT`) and holds a row lock across two of them, which is cheap here because only one worker ever holds a job. [Make illegal states unrepresentable](/learn/rust/errors-and-types/make-illegal-states-unrepresentable) is the argument for keeping the rules in the types; this milestone is where you pay for it in round trips or not.
+[Domain and errors](/learn/rust/capstone/domain-and-errors) put every transition in `job.rs` as a method that refuses an illegal move. With a database there is a tempting alternative: one conditional statement per transition, `UPDATE jobs SET ... WHERE id = $1 AND state = 'running' AND worker = $2 AND lease_expires_at > $3 RETURNING *`. One round trip and no lock held between statements. The cost is that the rules now exist twice, in Rust for the memory store and in SQL for Postgres, and they drift; and when the update touches no row you no longer know whether the job is missing (404) or held by someone else (409), so you query again. The other shape locks the row (`SELECT ... FOR UPDATE`), calls the same Rust method the memory store calls, and saves what it changed, in one transaction. It costs four round trips (`BEGIN`, select, update, `COMMIT`) and holds a row lock across two of them, which is cheap here because only one worker ever holds a job. [Make illegal states unrepresentable](/learn/rust/errors-and-types/make-illegal-states-unrepresentable) is the argument for keeping the rules in the types; here you pay for it in round trips.
 
 ### How does a claim avoid handing one job to two workers, without waiting?
 
@@ -122,7 +122,7 @@ Every request answered 200, and one job went to nine workers. Under `READ COMMIT
 
 ### `FOR UPDATE` without `SKIP LOCKED`
 
-This one is correct: in two runs of the script with five jobs per claim, 300 jobs went out and none twice, and both concurrent-claim tests passed. It fails only `SkipLockedTest`, the failure read above. A claim that waits for another inherits that one's latency, so one slow transaction (a slow network, a busy database) stalls every worker on the queue. There is a second cost: the `SELECT` reference notes that rows "will not be returned if they were updated after the snapshot and no longer satisfy the query conditions", so a claim that waited can come back with fewer jobs than it asked for while others are ready.
+This one is correct: in two runs of the script with five jobs per claim, 300 jobs went out and none twice, and both concurrent-claim tests passed. It fails only `SkipLockedTest`, the failure read above. A claim that waits for another inherits that one's latency, so one slow transaction (a slow network, a busy database) stalls every worker on the queue. Nothing in the results gives it away. The `SELECT` reference notes that locked rows "will not be returned if they were updated after the snapshot and no longer satisfy the query conditions", but Postgres reads on past them to fill the `LIMIT`, so a claim that waited still came back full. Only the clock shows the wait, which is why the reference's contract tests leave it to `SkipLockedTest`.
 
 ### Check, then insert
 
@@ -286,17 +286,17 @@ contract!(memory, async { Some(MemoryStore::new(BACKOFF)) });
 contract!(postgres, postgres());
 ```
 
-The macro turns each generic test into one `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]` per store; the multi-threaded flavour matters, since the concurrent-claim contract needs real parallelism to mean anything. With `DATABASE_URL` set:
+The macro turns each generic test into one `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]` per store, since concurrent claims need real parallelism to mean anything. With `DATABASE_URL` set:
 
 ```text
 running 18 tests
-test memory::enqueue_and_get ... ok
+test memory::claim_order ... ok
 …
 test postgres::concurrent_idempotency ... ok
 test postgres::lease_expiry ... ok
 test postgres::concurrent_claims ... ok
 
-test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
 ```
 
 ### The same milestone in Go
@@ -325,6 +325,7 @@ The [Go track's milestone 3](/learn/go/capstone/the-postgres-store) makes the sa
 - A timeout and a pool timeout are 503 `unavailable` with fixed text; nothing from sqlx reaches a response body.
 - The schema's `CHECK`s restate the state machine, so a store bug fails loudly instead of writing a running job without a worker.
 - Migrations run before the listener binds, and starting twice changes nothing (SPEC, "Start-up").
+- Whatever a 201 promised is committed before the response (m3's restart test uses SIGKILL).
 - One reading of the clock per operation, cut to microseconds, so `lease_expires_at == updated_at + lease_seconds` holds exactly.
 - Contract tests run every behaviour against both stores, and the Postgres run says when it skipped.
 - `make conformance M=m3` passes ten times in a row, not once.
@@ -359,7 +360,7 @@ The [Go track's milestone 3](/learn/go/capstone/the-postgres-store) makes the sa
   options: ["`SkipLockedTest`, because one slow claim stalls the others", "`RestartTest`, because the row locks survive a restart", "None of them, because plain FOR UPDATE meets the spec", "`ConcurrentIdempotencyTest`, because key inserts now wait on claims"]
   answer: 0
   explanation: >-
-    Plain FOR UPDATE is correct, but a claim that meets a locked row waits for the other transaction to end. The concurrent tests' claims last milliseconds, so the waits hide. SkipLockedTest makes one server's claim hold its locks for over a second through a slow proxy and measures claims on the other server: they took 1.5 s. The spec says a claim never waits for another claim's transaction. Locks do not survive a restart, and enqueue never touches the rows a claim locks.
+    Plain FOR UPDATE is correct, but a claim that meets a locked row waits for the other transaction to end. The concurrent tests' claims last milliseconds, and Postgres fills each batch past the rows it waited on, so the results look right. SkipLockedTest makes one server's claim hold its locks for over a second through a slow proxy and measures claims on the other server: they took 1.5 s. The spec says a claim never waits for another claim's transaction. Locks do not survive a restart, and enqueue never touches the rows a claim locks.
 - q: |-
     `enqueue` is written as two statements, both on the pool:
 

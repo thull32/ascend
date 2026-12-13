@@ -22,7 +22,7 @@ test_http_metrics_use_route_templates (m5_production.MetricsTest.test_http_metri
 test_job_counters (m5_production.MetricsTest.test_job_counters) ... ok
 
 ----------------------------------------------------------------------
-Ran 9 tests in 4.564s
+Ran 9 tests in 4.700s
 
 OK
 ```
@@ -33,7 +33,7 @@ Budget 6 to 10 hours, an estimate: two or three for the code, the rest for the i
 
 ### What does a log line carry, and who logs an error?
 
-The SPEC wants one JSON object per line on stdout, a `level`, a `request_id` on every line written for a request, and every 5xx logged once at level error with the cause. `tracing` gives you the id without passing it around: a span opened by middleware around each request carries `request_id`, and every event inside inherits it ([observability with tracing](/learn/rust/services-in-rust/observability-with-tracing), "A span per request, with a request id"). The harder question is where the error is logged. If the store logs, the handler logs and the middleware logs, one failure becomes three lines with three partial stories; the same lesson's "Report an error once, at the boundary, with its chain" is the rule. Decide the one place before you write a single `error!`.
+The SPEC wants one JSON object per line on stdout, a `level`, a `request_id` on every line written for a request, an access line per request with method, path, status and `duration_ms` (a panicking handler's request included, answered 500), and every 5xx logged once at level error with the cause. `tracing` gives you the id without passing it around: a span opened by middleware around each request carries `request_id`, and every event inside inherits it ([observability with tracing](/learn/rust/services-in-rust/observability-with-tracing), "A span per request, with a request id"). The harder question is where the error is logged. If the store logs, the handler logs and the middleware logs, one failure becomes three lines with three partial stories; the same lesson's "Report an error once, at the boundary, with its chain" is the rule. Decide the one place before you write a single `error!`.
 
 ### Which labels may a metric have?
 
@@ -53,7 +53,7 @@ Caused by:
 exit status 1
 ```
 
-The `Error:` and `Caused by:` layout is `anyhow`'s report when `main` returns an error ([application errors with anyhow](/learn/rust/errors-and-types/application-errors-with-anyhow)). Note what is quoted: the bad values, except for `DATABASE_URL`, which holds the password. [Configuration and start-up](/learn/rust/services-in-rust/configuration-and-startup) covers the one-`Config`-from-a-lookup shape the reference follows.
+The layout is `anyhow`'s report when `main` returns an error ([application errors with anyhow](/learn/rust/errors-and-types/application-errors-with-anyhow)). Every bad value is quoted except `DATABASE_URL`'s, which holds the password. [Configuration and start-up](/learn/rust/services-in-rust/configuration-and-startup) covers the one-`Config`-from-a-lookup shape the reference follows.
 
 ### What do `/healthz` and `/readyz` each promise?
 
@@ -65,13 +65,13 @@ The starter's Dockerfile compiles with cache mounts and copies only the two bina
 
 ### Where does the time go?
 
-You cannot answer that by reading the code. [Performance and profiling](/learn/rust/tooling-and-production/performance-and-profiling) sets the discipline: a load you can repeat, a profile taken under it, one change at a time, each measured. For an I/O-bound service the discipline has a twist, which the profile below runs into: a CPU profile shows where the processor spends its time, not where a request spends its latency.
+Not by reading the code. [Performance and profiling](/learn/rust/tooling-and-production/performance-and-profiling) sets the discipline: a repeatable load, a profile under it, one measured change at a time. For an I/O-bound service there is a twist: a CPU profile shows where the processor spends its time, not where a request spends its latency.
 
 ## Working through it
 
-1. **Configuration.** One `ServerConfig::from_lookup` that collects every problem; a hand-written `Debug` that leaves out the password. Check: `m5_production.ConfigTest`, and unit tests that pass a `HashMap` as the lookup.
+1. **Configuration.** The variables read plainly so far, gathered into one `ServerConfig::from_lookup` that collects every problem; a hand-written `Debug` that leaves out the password. Check: `m5_production.ConfigTest`, and unit tests that pass a `HashMap` as the lookup.
 2. **Logs.** The JSON subscriber in `telemetry::init`, the request span, the access line and the one error line in `observe`. Check: `LogTest` and `InternalErrorTest`.
-3. **Metrics.** A registry per router, labels from `MatchedPath`, the job counters where jobs change state. Check: `MetricsTest`.
+3. **Metrics.** The starter's empty `Metrics` becomes a registry per router, labels from `MatchedPath`, job counters where jobs change state. Check: `MetricsTest`.
 4. **Lint.** Delete the allowance in `lib.rs`; fix what clippy reports at `-D warnings` with `pedantic` on ([clippy, rustfmt and CI](/learn/rust/tooling-and-production/clippy-rustfmt-and-ci)). Check: `make lint`.
 5. **Image, load, profile, note**, in the sections below.
 
@@ -84,7 +84,7 @@ FAIL: test_http_metrics_use_route_templates (m5_production.MetricsTest.test_http
 AssertionError: 0.0 not greater than or equal to 2
 ```
 
-There is no sentence after the numbers, so go to the source. The traceback (trimmed here) names line 95 of `m5_production.py`: the test enqueued two jobs and expected `jobq_http_requests_total{method="POST",route="/v1/queues/{queue}/jobs",status="201"}` to have grown by at least 2. It grew by 0, because no series with that `route` label existed. The SPEC sentence is in "Metrics": `route` is "the endpoint's path template exactly as written in this document". The next assertions in the test, which never ran, would have said so in words.
+There is no sentence after the numbers, so go to the source. The traceback (trimmed here) names line 96 of `m5_production.py`: the test enqueued two jobs and expected `jobq_http_requests_total{method="POST",route="/v1/queues/{queue}/jobs",status="201"}` to have grown by at least 2. It grew by 0, because no series with that `route` label existed. The SPEC sentence is in "Metrics": `route` is "the endpoint's path template exactly as written in this document". The next assertions in the test, which never ran, would have said so in words.
 
 ## The traps
 
@@ -134,7 +134,7 @@ docker build -t author-rust-capstone-b-jobq .
 docker image inspect author-rust-capstone-b-jobq --format '{{.Size}}'
 ```
 
-The image was 61,938,478 bytes (61.9 MB); the layer holding both binaries, 13.3 MB; the rest is distroless and its glibc and `libstdc++`. The build step took 23.5 s only because the cargo cache mount was already warm here; a first build compiles every dependency. Run against the local database, the container answered `/readyz`, ran as user 65532, had no `sh` to `exec` into, and on `docker stop` logged `"signal":"SIGTERM"` and exited 0 in 0.19 s: the PID 1 check. Without the handler, `docker stop` waits ten seconds and sends SIGKILL.
+The image was 61,947,447 bytes (61.9 MB); the layer holding both binaries, 13.3 MB; the rest is distroless and its glibc and `libstdc++`. The build step took 18.8 s only because the cargo cache mount was already warm here; a first build compiles every dependency. Run against the local database, the container answered `/readyz`, ran as user 65532, had no `sh` to `exec` into, and on `docker stop` logged `"signal":"SIGTERM"` and exited 0 in 0.22 s: the PID 1 check. Without the handler, `docker stop` waits ten seconds and sends SIGKILL.
 
 ## The load test
 
@@ -145,15 +145,18 @@ python3 load.py --url http://127.0.0.1:8080 --rate 200 --duration 10 --mode cycl
 ```
 
 ```text
+cycle: 2000 operations at 200/s for 10.0s, 8 threads, queue load-zkrdwesp
+
 endpoint     count    per s   p50 ms   p90 ms   p99 ms   max ms
-claim         2000    199.9     5.16     6.04     6.60    10.04
-complete      2000    199.9     4.41     5.11     5.81     8.85
-enqueue       2000    199.9     2.84     3.56     3.98     6.40
+claim         2000    199.5     5.06     6.23    14.02   115.01
+complete      2000    199.5     4.25     5.27    12.96   113.87
+enqueue       2000    199.5     2.99     3.70    11.58   116.22
 
 statuses: claim 200: 2000, complete 200: 2000, enqueue 201: 2000
+warning: 28 operations started more than 50 ms late; add --threads or lower --rate, or the latencies above understate the server's
 ```
 
-What to look at: the statuses first (a percentile of failures means nothing); then whether `per s` matches the rate asked for with no "started more than 50 ms late" warning, or the generator set the pace; then the shape across endpoints. Enqueue, complete, claim is also the order of how many statements each sends: the first hint that the database, not Rust, sets the latency. And repeat it: on this shared machine, later runs put claim's p50 anywhere from 4.0 to 6.8 ms, in two clusters, for the same build.
+What to look at: the statuses first (a percentile of failures means nothing); then the warning. Here 28 operations started late and every endpoint's maximum is near 115 ms: one stall of the machine or the generator, so this run's tails say little. Then the shape: enqueue, complete, claim is also the order of how many statements each sends, a first hint that the database sets the latency. And repeat it: the next two runs had no warning and put claim's p50 at 6.88 and 6.45 ms; on this shared machine it has ranged from 4.0 to 6.9 ms.
 
 ## The profile
 
@@ -168,15 +171,15 @@ perf report -i run.data --no-children --stdio --sort dso,sym -g none | rustfilt
 
 | Crate or library | Run 1 | Run 2 |
 |---|---|---|
-| libc and the vDSO (`malloc`, `free`, `clock_gettime`, `epoll_wait`) | 23.4% | 22.9% |
-| `tokio` | 18.7% | 18.2% |
-| `sqlx_postgres` and `sqlx_core` | 13.6% | 14.5% |
-| `axum` and `hyper` | 10.0% | 10.1% |
-| `jobq` | 5.6% | 5.8% |
-| `tracing_subscriber` | 5.1% | 4.5% |
-| `serde_json` | 3.3% | 3.3% |
+| libc and the vDSO (`malloc`, `free`, `clock_gettime`, `epoll_wait`) | 23.5% | 22.9% |
+| `tokio` | 17.4% | 18.5% |
+| `sqlx_postgres` and `sqlx_core` | 13.4% | 14.5% |
+| `axum` and `hyper` | 9.5% | 8.7% |
+| `jobq` | 5.8% | 5.3% |
+| `tracing_subscriber` | 5.2% | 5.7% |
+| `serde_json` | 3.7% | 3.4% |
 
-The profile is flat: the hottest single function, in Tokio's scheduler, took 4.2% of samples. The number that matters is the total. Run 1 recorded 1,811 samples at 999 Hz over 16.1 s, about 1.8 CPU-seconds for 13,500 requests: roughly 130 microseconds of CPU per request, when the fastest endpoint's median is 2.5 ms. For about 95% of each request's life the server is waiting, mostly on Postgres, and a CPU profile cannot show where.
+The profile is flat: the hottest single function, in Tokio's scheduler, took 3.9% of samples. The number that matters is the total. Run 2 recorded 1,886 samples at 999 Hz over 16.1 s, about 1.9 CPU-seconds for 13,500 requests: roughly 140 microseconds of CPU per request, when the fastest endpoint's median is about 3 ms. For about 95% of each request's life the server is waiting, mostly on Postgres, and a CPU profile cannot show where.
 
 ### The finding: one round trip per request for a ping
 
@@ -195,7 +198,7 @@ complete   5.01 writes to Postgres per request
 
 The second build differs in one line, `.test_before_acquire(false)`. sqlx's `test_before_acquire` defaults to true: every checkout pings the connection first, so an enqueue waits for Postgres three times instead of two. The Go reference's `pgxpool`, in v5.13.0, pings by default only a connection idle for at least a second: a likely cause of the small latency gap seen between the two references, though this lesson did not time the Go one. Timing the difference directly was inconclusive here: eight alternating rounds swung between the machine's two latency clusters for both builds, and only the round where both ran in the fast cluster showed a gap, about 0.7 ms at p50 on every endpoint, consistent with one round trip. The write count is the evidence; the timing is a hint.
 
-The ping is not waste: it is why [the Postgres store](/learn/rust/capstone/the-postgres-store) saw a hung database caught inside `acquire_timeout`. A candidate that keeps most of that: turn the default off and ping in `before_acquire` only when `idle_for` exceeds a second, as pgxpool does, leaving the operation's Tokio timeout to catch a hang mid-query. Built in scratch, it sent 2.01, 6.03 and 5.01 writes per request and passed all 85 tests of milestones 2 to 5, the hung-database test included.
+The ping is not waste: it is why [the Postgres store](/learn/rust/capstone/the-postgres-store) saw a hung database caught inside `acquire_timeout`. A candidate that keeps most of that: turn the default off and ping in `before_acquire` only when `idle_for` exceeds a second, as pgxpool does, leaving the operation's Tokio timeout to catch a hang mid-query. Built in scratch, it sent 2.00, 6.03 and 5.01 writes per request and passed all 85 tests of milestones 2 to 5, the hung-database test included.
 
 ### The note you write
 
@@ -208,7 +211,7 @@ The deliverable is half a page, in the repository beside the code, that a review
 5. **Change**: what you would change, what it risks, and the test that guards the risk.
 6. **What you did not measure**: with the reasons.
 
-This lesson's own note, condensed: *On a shared machine, the server spends about 130 µs of CPU per request against 2.5 to 7 ms of latency, so it is I/O bound. Each request makes one more round trip than its statements need, because sqlx pings every connection on checkout. Pinging only connections idle for over a second removes it (3 to 2 writes for an enqueue) and keeps the suite green; the hung-database case then relies on the per-operation timeout, which m3's test covers. Not measured: throughput at saturation, and anything on a quiet machine.*
+This lesson's own note, condensed: *About 140 µs of CPU per request against 3 to 7 ms of latency: I/O bound. sqlx pings every connection on checkout, one extra round trip per request. Pinging only idle connections removes it and keeps the suite green; a hung database then relies on the per-operation timeout, which m3 tests. Not measured: saturation, or a quiet machine.*
 
 ## Build it first. Then come back.
 
@@ -234,10 +237,18 @@ pub fn init(level: LevelFilter) {
 `flatten_event` puts the event's fields at the top level, so `level`, `message` and `status` are where a log query expects them; `with_current_span` adds the `request` span's fields under `span`, which is where the suite finds `request_id`. A real line from the reference:
 
 ```text
-{"timestamp":"2026-12-13T14:08:07.401968Z","level":"INFO","message":"request","method":"POST","path":"/v1/queues/emails/jobs","route":"/v1/queues/{queue}/jobs","status":201,"duration_ms":3.410194,"target":"jobq::api::observe","span":{"request_id":"lesson-6-demo","name":"request"}}
+{"timestamp":"2026-12-13T15:26:12.241315Z","level":"INFO","message":"request","method":"POST","path":"/v1/queues/emails/jobs","route":"/v1/queues/{queue}/jobs","status":201,"duration_ms":5.881577,"target":"jobq::api::observe","span":{"request_id":"lesson-6-demo","name":"request"}}
 ```
 
-A 5xx's error line is written in the same middleware, from a `Report` the response carries, so nothing logs what it returns.
+A 5xx's error line is written in the same middleware, from a `Report` the response carries, so nothing logs what it returns. A panicking handler takes the same path: `CatchPanicLayer`, inside `observe`, turns it into a 500 that is logged and counted like any other, and `main` installs a panic hook, after `init`, that keeps the panic's location and backtrace instead of printing them to stderr whenever the panic happens inside a request's span:
+
+```rust repo:capstones/rust/reference/src/telemetry.rs
+        let in_request = tracing::Span::current()
+            .metadata()
+            .is_some_and(|span| span.name() == "request");
+```
+
+So one JSON error line carries the request id, the message and the stack; `tests/panic.rs` checks that, and the access line with its `duration_ms`.
 
 ### Metrics: the template, from routing
 
@@ -251,7 +262,7 @@ A 5xx's error line is written in the same middleware, from a `Report` the respon
         .to_owned();
 ```
 
-`MatchedPath` is axum's record of the template that routed the request, available because `observe` is added with `Router::layer`, which wraps each route. The `prometheus` crate keeps a registry per router, so each test counts only its own requests; OpenTelemetry, which this application uses ("Metrics" in the observability lesson), would serve as well.
+`MatchedPath` is axum's record of the template that routed the request, there because `observe` is added with `Router::layer`, which wraps each route. A registry per router means each test counts only its own requests.
 
 ### Configuration: a `Debug` written by hand
 
@@ -290,7 +301,7 @@ The shutdown token is checked first, so a draining server sheds traffic whatever
 
 ### The pool's ping: where the reference could choose differently
 
-The reference keeps sqlx's default `test_before_acquire`. That is defensible: one round trip per request (about 0.7 ms in the one clean comparison) buys a second defence against dead connections. It is also the cheapest latency win in the service, a third of an enqueue's database waits. A team that takes it relies on the operation timeout alone, and should keep a test, like m3's, that hangs the database and expects a 503.
+The reference keeps sqlx's default `test_before_acquire`: one round trip per request buys a second defence against dead connections. Dropping it is the cheapest latency win in the service; a team that does relies on the operation timeout alone, and should keep a test, like m3's, that hangs the database.
 
 ### The image's runtime stage
 
@@ -304,7 +315,7 @@ USER nonroot
 ENTRYPOINT ["/usr/local/bin/jobq"]
 ```
 
-`cc` rather than `static`, because the binaries link glibc; a musl build could use `distroless/static`, at the cost the shipping lesson measured for musl's allocator. Both bases are pinned by digest, so a rebuild changes nothing until someone moves the pin.
+`cc`, not `static`, because the binaries link glibc; musl could use `distroless/static`, at the allocator cost the shipping lesson measured. Both bases are pinned by digest.
 
 ### The same milestone in Go
 
@@ -322,7 +333,7 @@ Rust's version reads an extension the router inserted before the handler; Go's r
 
 - Every stdout line is one JSON object with a `level`; nothing else writes to stdout (SPEC, "Logs").
 - Each request's lines carry its `request_id`, and a sane incoming `X-Request-Id` is echoed.
-- Each 5xx is logged exactly once, at error, with its cause chain; no response body contains it.
+- Each 5xx, a handler's panic included, gets its access line and one error line with its cause; no response body contains it.
 - Metric labels are bounded, and the bound for each is written beside its declaration; `route` is the template or `unmatched` (SPEC, "Metrics").
 - A bad configuration exits non-zero, naming every bad variable at once, and no message or log line contains the password.
 - `/healthz` touches nothing; `/readyz` checks the database and the shutdown flag.
@@ -333,7 +344,7 @@ Rust's version reads an extension the router inserted before the handler; Go's r
 
 ## What you can do now
 
-You started this track writing Rust the way a Python engineer writes it in the first month: clones to quiet the borrow checker, `unwrap` on input, a `String` for every error, `Arc<Mutex<_>>` by reflex. You end it with a service whose types refuse illegal states, whose transactions roll back when a future is dropped, whose worker neither doubles nor strands a job, and whose behaviour under load you have measured. More useful than any of those: you can read a `select!` and say what each branch leaves behind, and review a Rust pull request for the things that compile and still go wrong.
+You started this track writing Rust the way a Python engineer writes it in the first month: clones to quiet the borrow checker, `unwrap` on input, a `String` for every error, `Arc<Mutex<_>>` by reflex. You end it with a service whose types refuse illegal states, whose transactions roll back when a future is dropped, whose worker neither doubles nor strands a job, and whose behaviour under load you have measured. More useful still: you can review a Rust pull request for the things that compile and still go wrong.
 
 Where to go next:
 
@@ -372,11 +383,11 @@ Where to go next:
   explanation: >-
     A failed liveness probe means restart, and a restart cannot fix the database, so every replica restarts, then fails its start-up database check, and the loop continues until the database returns; recovery then waits on the restart backoff. Readiness is the probe that moves traffic away without restarting. The SPEC's /healthz touches nothing, and the suite checks that it answers 200 while the database is gone.
 - q: >-
-    Under a steady load, a CPU profile of the server is flat, and it used about 130 µs of CPU per request against 2.5 to 7 ms of latency. What is the most useful next measurement?
+    Under a steady load, a CPU profile of the server is flat, and it used about 140 µs of CPU per request against 3 to 7 ms of latency. What is the most useful next measurement?
   options: ["A rebuild with a faster allocator, since malloc tops the list", "A benchmark of serde_json, the largest application-level crate", "Counting how many times each request waits on the database", "A longer profile at a higher sampling rate, to resolve the flat part"]
   answer: 2
   explanation: >-
-    The process is busy for about 5% of each request's life, so CPU work cannot explain the latency; the rest is waiting, which a CPU profile does not sample. Counting round trips per request found one more than the statements need, from sqlx's ping on every checkout. A longer CPU profile would sharpen the 5%, and swapping the allocator or optimising JSON would shave part of 130 µs.
+    The process is busy for about 5% of each request's life, so CPU work cannot explain the latency; the rest is waiting, which a CPU profile does not sample. Counting round trips per request found one more than the statements need, from sqlx's ping on every checkout. A longer CPU profile would sharpen the 5%, and swapping the allocator or optimising JSON would shave part of 140 µs.
 - q: >-
     Two builds are timed with load.py on a shared machine, alternating, five rounds each. Claim p50 ranges from 4.0 to 6.8 ms for both builds, in two clusters. What should the written note say?
   options: ["The best run of each build, since that is closest to the true cost", "Nothing about timing; a shared machine invalidates every result", "That the build with the lower median of the ten runs is faster", "That timing was inconclusive here, with a count that does not depend on noise"]
