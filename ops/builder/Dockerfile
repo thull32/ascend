@@ -5,7 +5,9 @@
 #
 #   docker build -f ops/builder/Dockerfile -t ascend-builder:local .
 #
-#   toolchains  Rust 1.98 (+ wasm32-wasip1, clippy) and Go 1.27, both pinned
+#   toolchains  the Rust (+ wasm32-wasip1, clippy) and Go that learners' code is
+#               compiled with: exactly crates/builder/toolchain/rust-version
+#               and go-version (go-version.sha256), which CI also tests with
 #   workspace   scripts/builder-toolchains.sh: the blessed crates prebuilt for
 #               wasm32-wasip1, Go's caches warm, staticcheck
 #   app         the ascend-builder binary (feature `server`)
@@ -15,23 +17,43 @@
 # root-owned and read-only to the service, except the Go caches and the
 # per-job directory, which jobs write to.
 
-# Same image (and digest) the main Dockerfile compiles with, so the Rust
-# toolchain is the one the rest of the repository is tested on.
+# Same image (and digest) the main Dockerfile compiles with; the app is built
+# with its Rust. Learners' code is compiled with the pinned Rust installed in
+# the toolchains stage, which is the same version unless the pin moves on.
 FROM lukemathwalker/cargo-chef:latest-rust-1.98-slim-trixie@sha256:38dfdbf4fda95c516f873f33032e490baa988b75f7d83c7d12f788f770785b36 AS chef
 WORKDIR /app
 
 # ---------- toolchains ----------
 FROM chef AS toolchains
-ARG GO_VERSION=1.27.5
-ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-RUN rustup target add wasm32-wasip1 && rustup component add clippy
-RUN curl -fsSL --retry 3 -o /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
- && echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c --quiet \
- && tar -C /usr/local -xzf /tmp/go.tar.gz \
- && rm /tmp/go.tar.gz
+COPY crates/builder/toolchain/rust-version crates/builder/toolchain/go-version \
+     crates/builder/toolchain/go-version.sha256 /pinned/
+# Exactly the pinned Rust, as the only toolchain (the runtime copies them
+# all), and the image fails to build if rustc says otherwise.
+RUN set -eu; \
+    rust=$(cat /pinned/rust-version); \
+    rustup toolchain install "$rust" --profile minimal -c clippy -t wasm32-wasip1; \
+    rustup default "$rust"; \
+    for t in $(rustup toolchain list | cut -d' ' -f1); do \
+      case "$t" in "$rust"-*) ;; *) rustup toolchain uninstall "$t" ;; esac; \
+    done; \
+    if [ "$(rustc -V | cut -d' ' -f2)" != "$rust" ]; then \
+      echo "rustc -V is '$(rustc -V)', not the pinned $rust" >&2; exit 1; \
+    fi
+# The pinned Go, checked against go-version.sha256 (which names the
+# tarball, so moving go-version without it fails here).
+RUN set -eu; \
+    go=$(cat /pinned/go-version); \
+    cd /tmp; \
+    curl -fsSL --retry 3 -o "go${go}.linux-amd64.tar.gz" "https://go.dev/dl/go${go}.linux-amd64.tar.gz"; \
+    sha256sum -c --strict /pinned/go-version.sha256; \
+    tar -C /usr/local -xzf "go${go}.linux-amd64.tar.gz"; \
+    rm "go${go}.linux-amd64.tar.gz"; \
+    if [ "$(/usr/local/go/bin/go env GOVERSION)" != "go$go" ]; then \
+      echo "go is '$(/usr/local/go/bin/go env GOVERSION)', not the pinned go$go" >&2; exit 1; \
+    fi
 ENV PATH=/usr/local/go/bin:$PATH
 RUN rm -rf "$(rustc --print sysroot)/share/doc" "$(rustc --print sysroot)/share/man"
 
@@ -39,7 +61,7 @@ RUN rm -rf "$(rustc --print sysroot)/share/doc" "$(rustc --print sysroot)/share/
 FROM toolchains AS workspace
 COPY scripts/builder-toolchains.sh /src/scripts/builder-toolchains.sh
 COPY crates/builder/toolchain /src/crates/builder/toolchain
-RUN bash /src/scripts/builder-toolchains.sh /opt/ascend/builder \
+RUN bash /src/scripts/builder-toolchains.sh --require-pinned /opt/ascend/builder \
  # What jobs write to moves aside, to be copied in owned by the service user.
  && mkdir -p /writable \
  && mv /opt/ascend/builder/go/cache /writable/go-cache \

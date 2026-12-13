@@ -16,7 +16,7 @@ grader: ## Fetch the grader's WebAssembly runtimes (CPython, QuickJS) into runti
 	bash scripts/grader-runtimes.sh runtimes/grader
 	cargo run -q -p ascend-api -- --prepare-grader runtimes/grader
 
-builder: ## Prepare the builder's Rust and Go toolchain workspace (wasm32-wasip1) in runtimes/builder
+builder: ## Prepare the builder's toolchain workspace in runtimes/builder, with the Rust and Go pinned in crates/builder/toolchain
 	bash scripts/builder-toolchains.sh runtimes/builder
 
 build: web ## Build the server (debug)

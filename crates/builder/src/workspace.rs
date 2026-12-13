@@ -75,6 +75,9 @@ impl Workspace {
         let env_file = dir.join("toolchains.env");
         let text = std::fs::read_to_string(&env_file).map_err(|_| missing(&dir, "no toolchains.env"))?;
         let vars = parse_env(&text);
+        if let Some(differs) = unpinned(&vars) {
+            tracing::warn!(dir = %dir.display(), "builder workspace: {differs}: learners' builds here may differ from production's");
+        }
         let var = |key: &str| vars.get(key).map(PathBuf::from).ok_or_else(|| missing(&dir, format!("{key} unset")));
         let sysroot = var("RUST_SYSROOT")?;
         let goroot = var("GOROOT")?;
@@ -169,6 +172,28 @@ fn remove_stale_jobs(jobs: &Path) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// The toolchain versions learners' code is compiled with in production
+/// (the image installs exactly these; `scripts/builder-toolchains.sh`
+/// prepares with them).
+pub(crate) const PINNED_RUST: &str = include_str!("../toolchain/rust-version");
+pub(crate) const PINNED_GO: &str = include_str!("../toolchain/go-version");
+
+/// What in a prepared workspace's `toolchains.env` is not the pinned
+/// toolchains, if anything.
+pub(crate) fn unpinned(vars: &HashMap<String, String>) -> Option<String> {
+    let (rust, go) = (PINNED_RUST.trim(), PINNED_GO.trim());
+    let mut differs = Vec::new();
+    let rustc = vars.get("RUST_VERSION").map_or("", String::as_str);
+    if rustc.split(' ').nth(1) != Some(rust) {
+        differs.push(format!("prepared with `{rustc}`, not the pinned Rust {rust}"));
+    }
+    let goversion = vars.get("GO_VERSION").map_or("", String::as_str);
+    if goversion.strip_prefix("go") != Some(go) {
+        differs.push(format!("prepared with `{goversion}`, not the pinned Go {go}"));
+    }
+    (!differs.is_empty()).then(|| differs.join("; "))
 }
 
 fn parse_env(text: &str) -> HashMap<String, String> {
@@ -430,6 +455,22 @@ mod tests {
         }
         assert!(!is_wasm_rlib(&dir.join("absent.rlib")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pinned_versions() {
+        let env = |rust: &str, go: &str| {
+            parse_env(&format!("RUST_VERSION=rustc {rust} (abc 2026-01-01)\nGO_VERSION=go{go}\n"))
+        };
+        assert_eq!(unpinned(&env(PINNED_RUST.trim(), PINNED_GO.trim())), None);
+        let both = unpinned(&env("1.0.0", "1.0")).unwrap();
+        assert!(both.contains("rustc 1.0.0") && both.contains("go1.0"), "{both}");
+        assert!(unpinned(&parse_env("")).is_some());
+        // One line each, a version and nothing else.
+        for pinned in [PINNED_RUST, PINNED_GO] {
+            assert!(pinned.ends_with('\n') && !pinned.trim().contains(char::is_whitespace), "{pinned:?}");
+            assert!(pinned.trim().split('.').all(|n| n.parse::<u32>().is_ok()), "{pinned:?}");
+        }
     }
 
     #[test]
