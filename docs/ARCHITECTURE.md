@@ -41,8 +41,17 @@ content          curriculum (tracks/modules/lessons) and practice problems, Mark
 web              React SPA, code runners (Web Workers), visualisation engine
 scripts          problem validator, grader runtime fetcher, dev helpers
 runtimes         (gitignored) the grader's WebAssembly runtimes (`make grader`) and the builder's toolchain workspace (`make builder`)
+capstones        the Go and Rust tracks' capstone, `jobq`: spec, conformance suite, references and starters (below)
 docs             this file and architecture decision records
 ```
+
+`capstones/` holds the project the Go and Rust tracks end in, which learners build on their own machines
+rather than in the browser: a specification (`SPEC.md`), a language-neutral conformance suite in Python
+(`conformance/`), and a reference and a starter in each language (`go/`, `rust/`), each a standalone
+project with its own `go.mod` or `Cargo.toml` and lockfile. None of it is part of the server: it is
+outside the Cargo workspace and the lesson manifests, and `.dockerignore` keeps it out of the image.
+CI checks it with `capstones/ci.sh` (the "Capstones" job; locally `make capstones`), using the toolchain
+versions the projects' own manifests declare, not the builder's pins.
 
 ## Request lifecycle
 

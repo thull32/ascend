@@ -23,6 +23,7 @@ Free learning platform taking mid-level engineers to senior at top-tier companie
   solution's run that the narration steps through (`content/AUDIO_GUIDE.md`). Re-run it when a solution's code changes.
 - Quizzes: `make quizzes` after editing any quiz (canonical option order; CI checks it). `make minutes` after editing lesson prose.
 - Web: `cd web && pnpm typecheck && pnpm test`; e2e: `make e2e` (needs a running server)
+- Capstones (`capstones/`, Go and Rust `jobq`, outside the server build): `make capstones` runs `capstones/ci.sh` (CI) on `make db`'s server
 
 ## Rules
 

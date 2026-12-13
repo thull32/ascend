@@ -63,10 +63,22 @@ e2e: ## Run Playwright against a running server on :8080 (uses the Playwright do
 	docker run --rm --user $$(id -u):$$(id -g) --network host -v $(PWD)/web:/work -w /work -e HOME=/tmp -e BASE_URL=http://localhost:8080 \
 	  mcr.microsoft.com/playwright:v1.65.0-noble npx playwright test
 
+# capstones/ci.sh, which CI runs, against `make db`'s server in databases of the capstones' own:
+# DATABASE_URL=postgres://ascend:ascend@localhost:5433/$(CAPSTONES_DB), and the $(CAPSTONES_DB)_go and
+# $(CAPSTONES_DB)_rust that ci.sh derives from it. Created here when missing (ci.sh creates them itself only
+# with psql on PATH). Needs Go 1.27+, Rust 1.98.1+ and Python 3.11+ (capstones/README.md).
+CAPSTONES_DB ?= capstones
+capstones: db ## Check the capstones' references and starters (capstones/ci.sh, a few minutes)
+	@for _ in $$(seq 30); do docker exec $(PG_CONTAINER) pg_isready -qU ascend && break; sleep 1; done
+	@for d in $(CAPSTONES_DB) $(CAPSTONES_DB)_go $(CAPSTONES_DB)_rust; do \
+	  docker exec $(PG_CONTAINER) psql -U ascend -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$$d'" | grep -q 1 || \
+	  docker exec $(PG_CONTAINER) createdb -U ascend "$$d"; done
+	DATABASE_URL=postgres://ascend:ascend@localhost:5433/$(CAPSTONES_DB) capstones/ci.sh
+
 image: ## Build the production image
 	docker build -t ascend:local .
 
 image-builder: ## Build the build service's image (compiles learners' Rust and Go)
 	docker build -f ops/builder/Dockerfile -t ascend-builder:local .
 
-.PHONY: help db web grader builder solutions build run dev check content quizzes minutes e2e image image-builder
+.PHONY: help db web grader builder solutions build run dev check content quizzes minutes e2e capstones image image-builder
