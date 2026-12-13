@@ -7,7 +7,15 @@
 //! DIR/rust/cargo-home/        the blessed crates' sources
 //! DIR/rust/target/            their wasm32-wasip1 rlibs and host proc-macros
 //! DIR/rust/metadata.json      `cargo metadata` of the template (which crates are direct)
-//! DIR/rust/artifacts.jsonl    cargo's artifact messages (exact rlib paths)
+//! DIR/rust/artifacts.jsonl    cargo's artifact messages: every library's path
+//! ```
+//!
+//! Where cargo keeps the libraries under `target/` is not an interface (Cargo
+//! 1.100 moved them from `<triple>/release/deps/` to a directory per unit),
+//! so nothing here assumes it: the extern paths and the `-L dependency=`
+//! directories both come from the artifact messages.
+//!
+//! ```text
 //! DIR/go/template/            go.mod and go.sum every job starts from
 //! DIR/go/mod/                 GOMODCACHE, read-only during jobs
 //! DIR/go/cache/               GOCACHE, warm for wasip1/wasm; jobs write to it
@@ -38,7 +46,8 @@ pub(crate) struct RustToolchain {
     pub conf_dir: PathBuf,
     /// `--extern name=path` for each blessed crate.
     pub externs: Vec<(String, PathBuf)>,
-    /// `-L dependency=` directories: the target's and the host's (proc-macros).
+    /// `-L dependency=` directories: every directory cargo reported a library
+    /// in, for the target and for the host (proc-macros and what they use).
     pub deps: Vec<PathBuf>,
 }
 
@@ -52,8 +61,6 @@ pub(crate) struct GoToolchain {
     pub staticcheck: Option<PathBuf>,
     pub staticcheck_cache: PathBuf,
 }
-
-const TARGET: &str = "wasm32-wasip1";
 
 fn missing(dir: &Path, what: impl std::fmt::Display) -> BuildError {
     tracing::warn!(dir = %dir.display(), "builder workspace: {what}");
@@ -76,15 +83,13 @@ impl Workspace {
 
         let rust_dir = dir.join("rust");
         let bin = sysroot.join("bin");
+        let libraries = libraries(&dir, &prepared_at)?;
         let rust = RustToolchain {
             clippy_driver: bin.join("clippy-driver"),
             rustc: bin.join("rustc"),
             conf_dir: rust_dir.clone(),
-            externs: externs(&dir, &prepared_at)?,
-            deps: vec![
-                rust_dir.join("target").join(TARGET).join("release").join("deps"),
-                rust_dir.join("target").join("release").join("deps"),
-            ],
+            externs: libraries.externs,
+            deps: libraries.search,
             bin,
         };
         for path in [&rust.clippy_driver, &rust.rustc, &rust.conf_dir.join("clippy.toml")]
@@ -205,30 +210,51 @@ struct Artifact {
     reason: String,
     #[serde(default)]
     package_id: String,
+    target: Option<ArtifactTarget>,
     #[serde(default)]
     filenames: Vec<String>,
 }
 
-/// The blessed crates and their libraries: the template's direct
-/// dependencies (from `cargo metadata`), each matched to the library cargo
-/// reported building for the wasm target.
-fn externs(dir: &Path, prepared_at: &Path) -> Result<Vec<(String, PathBuf)>, BuildError> {
+#[derive(Deserialize)]
+struct ArtifactTarget {
+    kind: Vec<String>,
+}
+
+/// What jobs link against, from the template's metadata and cargo's
+/// artifact messages.
+#[derive(Debug, PartialEq)]
+struct Libraries {
+    /// The blessed crates: `--extern name=path`.
+    externs: Vec<(String, PathBuf)>,
+    /// `-L dependency=`: where rustc finds what the blessed crates use.
+    search: Vec<PathBuf>,
+}
+
+/// The template's libraries, re-rooted under `dir` if the workspace moved
+/// since it was prepared at `prepared_at`.
+fn libraries(dir: &Path, prepared_at: &Path) -> Result<Libraries, BuildError> {
     let rust_dir = dir.join("rust");
     let metadata =
         std::fs::read_to_string(rust_dir.join("metadata.json")).map_err(|_| missing(dir, "rust/metadata.json"))?;
     let artifacts =
         std::fs::read_to_string(rust_dir.join("artifacts.jsonl")).map_err(|_| missing(dir, "rust/artifacts.jsonl"))?;
-    let found = parse_externs(&metadata, &artifacts).map_err(|e| missing(dir, e))?;
-    Ok(found
-        .into_iter()
-        .map(|(name, path)| {
-            let path = path.strip_prefix(prepared_at).map_or_else(|_| path.clone(), |rest| dir.join(rest));
-            (name, path)
-        })
-        .collect())
+    let reroot =
+        |path: &Path| path.strip_prefix(prepared_at).map_or_else(|_| path.to_path_buf(), |rest| dir.join(rest));
+    parse_libraries(&metadata, &artifacts, reroot, is_wasm_rlib).map_err(|e| missing(dir, e))
 }
 
-fn parse_externs(metadata: &str, artifacts: &str) -> Result<Vec<(String, PathBuf)>, String> {
+/// The blessed crates are the template's direct dependencies (`cargo
+/// metadata`), each matched to the library cargo built of it for the target:
+/// the rlib whose code is WebAssembly, since a crate a build script or
+/// proc-macro also uses is built for the host as well, and the path says
+/// nothing reliable about which is which. A proc-macro has only its host
+/// library.
+fn parse_libraries(
+    metadata: &str,
+    artifacts: &str,
+    reroot: impl Fn(&Path) -> PathBuf,
+    is_target: impl Fn(&Path) -> bool,
+) -> Result<Libraries, String> {
     let metadata: Metadata = serde_json::from_str(metadata).map_err(|e| format!("rust/metadata.json: {e}"))?;
     let root = metadata
         .resolve
@@ -238,21 +264,24 @@ fn parse_externs(metadata: &str, artifacts: &str) -> Result<Vec<(String, PathBuf
         .ok_or("rust/metadata.json has no root package")?;
     let wanted: HashMap<&str, &str> = root.deps.iter().map(|d| (d.pkg.as_str(), d.name.as_str())).collect();
     let mut found: HashMap<&str, PathBuf> = HashMap::new();
+    let mut search = std::collections::BTreeSet::new();
     for line in artifacts.lines().filter(|l| l.starts_with('{')) {
         let Ok(artifact) = serde_json::from_str::<Artifact>(line) else { continue };
-        if artifact.reason != "compiler-artifact" {
+        let kinds = artifact.target.map(|t| t.kind).unwrap_or_default();
+        let library = kinds.iter().any(|k| matches!(k.as_str(), "lib" | "rlib" | "proc-macro"));
+        if artifact.reason != "compiler-artifact" || !library || artifact.package_id == metadata.resolve.root {
             continue;
         }
+        let files: Vec<PathBuf> = artifact.filenames.iter().map(|f| reroot(Path::new(f))).collect();
+        search.extend(files.iter().filter_map(|f| f.parent()).map(Path::to_path_buf));
         let Some(name) = wanted.get(artifact.package_id.as_str()) else { continue };
-        // A blessed crate's library for the wasm target (not a host build of
-        // the same crate for some proc-macro).
-        let lib = artifact
-            .filenames
-            .iter()
-            .find(|f| f.ends_with(".rlib") && f.contains(&format!("/{TARGET}/")))
-            .or_else(|| artifact.filenames.iter().find(|f| f.ends_with(".so")));
+        let lib = if kinds.iter().any(|k| k == "proc-macro") {
+            files.into_iter().find(|f| f.extension().is_some_and(|e| e == "so"))
+        } else {
+            files.into_iter().find(|f| f.extension().is_some_and(|e| e == "rlib") && is_target(f))
+        };
         if let Some(lib) = lib {
-            found.insert(name, PathBuf::from(lib));
+            found.insert(name, lib);
         }
     }
     let mut externs = Vec::new();
@@ -261,42 +290,146 @@ fn parse_externs(metadata: &str, artifacts: &str) -> Result<Vec<(String, PathBuf
         externs.push((name.to_string(), path));
     }
     externs.sort();
-    Ok(externs)
+    Ok(Libraries { externs, search: search.into_iter().collect() })
+}
+
+/// Whether an rlib holds WebAssembly code: an `ar` archive with a member
+/// that starts with the wasm magic (a host rlib's objects are ELF).
+fn is_wasm_rlib(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut magic = [0u8; 8];
+    if file.read_exact(&mut magic).is_err() || &magic != b"!<arch>\n" {
+        return false;
+    }
+    let mut header = [0u8; 60];
+    while file.read_exact(&mut header).is_ok() {
+        let Some(size) = std::str::from_utf8(&header[48..58]).ok().and_then(|s| s.trim().parse::<u64>().ok()) else {
+            return false;
+        };
+        let Ok(start) = file.stream_position() else { return false };
+        let mut member = [0u8; 4];
+        if size >= 4 && file.read_exact(&mut member).is_ok() && &member == b"\0asm" {
+            return true;
+        }
+        // Members are padded to an even length.
+        if file.seek(SeekFrom::Start(start + size + (size & 1))).is_err() {
+            return false;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const METADATA: &str = r#"{"packages":[],"resolve":{"root":"path+file:///t#builder-template@0.0.0","nodes":[
+        {"id":"path+file:///t#builder-template@0.0.0","deps":[
+            {"name":"http_body_util","pkg":"registry+https://github.com/rust-lang/crates.io-index#http-body-util@0.1.3","dep_kinds":[{"kind":null,"target":null}]},
+            {"name":"serde","pkg":"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230","dep_kinds":[{"kind":null,"target":null}]},
+            {"name":"serde_derive","pkg":"registry+https://github.com/rust-lang/crates.io-index#serde_derive@1.0.230","dep_kinds":[{"kind":null,"target":null}]}]},
+        {"id":"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230","deps":[]}]}}"#;
+
+    fn artifact(pkg: &str, kind: &str, files: &[&str]) -> String {
+        let package_id = format!("registry+https://github.com/rust-lang/crates.io-index#{pkg}");
+        serde_json::json!({"reason": "compiler-artifact", "package_id": package_id, "target": {"kind": [kind]}, "filenames": files})
+            .to_string()
+    }
+
+    /// Cargo 1.100's layout (a directory per unit) and the earlier one
+    /// (`<triple>/release/deps`) give the same answer; which rlib is the
+    /// target's is decided by its contents, here by the `wasm` in the name.
     #[test]
-    fn externs_are_the_direct_dependencies_built_for_wasm() {
-        let metadata = r#"{"packages":[],"resolve":{"root":"path+file:///t#builder-template@0.0.0","nodes":[
-            {"id":"path+file:///t#builder-template@0.0.0","deps":[
-                {"name":"http_body_util","pkg":"registry+https://github.com/rust-lang/crates.io-index#http-body-util@0.1.3","dep_kinds":[{"kind":null,"target":null}]},
-                {"name":"serde","pkg":"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230","dep_kinds":[{"kind":null,"target":null}]}]},
-            {"id":"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230","deps":[]}]}}"#;
+    fn libraries_come_from_the_artifact_messages_whatever_the_layout() {
+        for (target, host) in [
+            ("/w/rust/target/wasm32-wasip1/release/deps", "/w/rust/target/release/deps"),
+            ("/w/rust/target/wasm32-wasip1/release/build", "/w/rust/target/release/build"),
+            ("/elsewhere/a", "/elsewhere/b"),
+        ] {
+            let artifacts = [
+                // serde for the host too (a build script uses it), listed first.
+                artifact("serde@1.0.230", "lib", &[&format!("{host}/serde/1/libserde-host.rlib"), &format!("{host}/serde/1/libserde-host.rmeta")]),
+                artifact("serde@1.0.230", "lib", &[&format!("{target}/serde/2/libserde-wasm.rlib"), &format!("{target}/serde/2/libserde-wasm.rmeta")]),
+                artifact("serde_derive@1.0.230", "proc-macro", &[&format!("{host}/serde_derive/3/libserde_derive-x.so")]),
+                artifact("http-body-util@0.1.3", "lib", &[&format!("{target}/hbu/4/libhttp_body_util-wasm.rlib")]),
+                // Not blessed, but rustc needs to find it.
+                artifact("pin-project-lite@0.2.19", "lib", &[&format!("{target}/ppl/5/libpin_project_lite-wasm.rlib")]),
+                // Build scripts and the template itself are not libraries jobs use.
+                artifact("serde@1.0.230", "custom-build", &["/w/rust/target/release/build/serde-x/build_script_build"]),
+                r#"{"reason":"compiler-artifact","package_id":"path+file:///t#builder-template@0.0.0","target":{"kind":["lib"]},"filenames":["/w/rust/target/wasm32-wasip1/release/libbuilder_template.rlib"]}"#.into(),
+                r#"{"reason":"build-finished","success":true}"#.into(),
+            ]
+            .join("\n");
+            let found =
+                parse_libraries(METADATA, &artifacts, Path::to_path_buf, |p| p.to_string_lossy().contains("wasm"))
+                    .unwrap();
+            let p = |s: String| PathBuf::from(s);
+            assert_eq!(
+                found.externs,
+                vec![
+                    ("http_body_util".into(), p(format!("{target}/hbu/4/libhttp_body_util-wasm.rlib"))),
+                    ("serde".into(), p(format!("{target}/serde/2/libserde-wasm.rlib"))),
+                    ("serde_derive".into(), p(format!("{host}/serde_derive/3/libserde_derive-x.so"))),
+                ]
+            );
+            let mut search = vec![
+                p(format!("{host}/serde/1")),
+                p(format!("{target}/serde/2")),
+                p(format!("{host}/serde_derive/3")),
+                p(format!("{target}/hbu/4")),
+                p(format!("{target}/ppl/5")),
+            ];
+            search.sort();
+            assert_eq!(found.search, search);
+        }
+    }
+
+    #[test]
+    fn a_moved_workspace_and_a_missing_crate() {
         let artifacts = [
-            r#"{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230","filenames":["/w/rust/target/release/deps/libserde-host.rlib","/w/rust/target/release/deps/libserde-host.rmeta"]}"#,
-            r#"{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230","filenames":["/w/rust/target/wasm32-wasip1/release/deps/libserde-abc.rlib","/w/rust/target/wasm32-wasip1/release/deps/libserde-abc.rmeta"]}"#,
-            r#"{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#http-body-util@0.1.3","filenames":["/w/rust/target/wasm32-wasip1/release/deps/libhttp_body_util-def.rlib"]}"#,
-            r#"{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#pin-project-lite@0.2.19","filenames":["/w/rust/target/wasm32-wasip1/release/deps/libpin_project_lite-x.rlib"]}"#,
-            r#"{"reason":"build-finished","success":true}"#,
+            artifact("serde@1.0.230", "lib", &["/old/rust/target/x/libserde-wasm.rlib"]),
+            artifact("serde_derive@1.0.230", "proc-macro", &["/old/rust/target/y/libserde_derive.so"]),
         ]
         .join("\n");
-        let externs = parse_externs(metadata, &artifacts).unwrap();
-        assert_eq!(
-            externs,
-            vec![
-                (
-                    "http_body_util".into(),
-                    PathBuf::from("/w/rust/target/wasm32-wasip1/release/deps/libhttp_body_util-def.rlib")
-                ),
-                ("serde".into(), PathBuf::from("/w/rust/target/wasm32-wasip1/release/deps/libserde-abc.rlib")),
-            ]
-        );
+        let reroot = |p: &Path| p.strip_prefix("/old").map_or_else(|_| p.to_path_buf(), |r| Path::new("/new").join(r));
         // A blessed crate that was never built is a broken workspace.
-        let err = parse_externs(metadata, artifacts.lines().nth(1).unwrap()).unwrap_err();
+        let err = parse_libraries(METADATA, &artifacts, reroot, |_| true).unwrap_err();
         assert!(err.contains("http_body_util"), "{err}");
+        let artifacts =
+            format!("{artifacts}\n{}", artifact("http-body-util@0.1.3", "lib", &["/old/rust/target/z/libhbu.rlib"]));
+        let found = parse_libraries(METADATA, &artifacts, reroot, |_| true).unwrap();
+        assert!(found.externs.iter().all(|(_, p)| p.starts_with("/new/rust/target")), "{found:?}");
+        assert!(found.search.iter().all(|p| p.starts_with("/new/rust/target")), "{found:?}");
+    }
+
+    #[test]
+    fn wasm_rlibs_are_told_from_host_ones_by_their_objects() {
+        fn ar(members: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut out = b"!<arch>\n".to_vec();
+            for (name, data) in members {
+                out.extend(format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 644, data.len()).into_bytes());
+                out.extend_from_slice(data);
+                if data.len() % 2 == 1 {
+                    out.push(b'\n');
+                }
+            }
+            out
+        }
+        let dir = std::env::temp_dir().join(format!("ascend-rlib-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases: [(&str, Vec<u8>, bool); 4] = [
+            ("wasm.rlib", ar(&[("lib.rmeta/", b"rust\0meta"), ("/0", b"\0asm\x01\0\0\0")]), true),
+            ("host.rlib", ar(&[("lib.rmeta/", b"rust\0meta!"), ("/0", b"\x7fELF\x02\x01")]), false),
+            ("odd.rlib", ar(&[("a.o/", b"\x7fELF\x02"), ("b.o/", b"\0asm\x01\0\0\0")]), true),
+            ("junk.rlib", b"not an archive".to_vec(), false),
+        ];
+        for (name, bytes, wasm) in cases {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            assert_eq!(is_wasm_rlib(&dir.join(name)), wasm, "{name}");
+        }
+        assert!(!is_wasm_rlib(&dir.join("absent.rlib")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -8,7 +8,8 @@
 #   DIR/rust/                  crates/builder/toolchain/rust, built for wasm32-wasip1:
 #     cargo-home/ target/      the blessed crates' sources and libraries
 #     metadata.json            `cargo metadata` (which crates are blessed)
-#     artifacts.jsonl          cargo's artifact messages (exact library paths)
+#     artifacts.jsonl          cargo's artifact messages: the only record of
+#                              where the libraries are (see "Rust" below)
 #   DIR/go/template/           crates/builder/toolchain/go (go.mod, go.sum)
 #   DIR/go/mod/                GOMODCACHE with the blessed modules
 #   DIR/go/cache/              GOCACHE, warm for wasip1/wasm (jobs write to it)
@@ -64,14 +65,46 @@ for index in "$DIR"/rust/cargo-home/registry/src/*/; do
   remap+=("--remap-path-prefix=${index}=")
 done
 rustflags=$(IFS=$'\x1f'; echo "${remap[*]}")
+# Where cargo puts the libraries is not an interface. Cargo 1.100.0
+# (rust-lang/cargo#17354, "Cargo now uses a new directory layout for
+# intermediate build artifacts"; the layout "is not a stable interface and is
+# subject to change") moved them from target/<triple>/release/deps/ to a
+# directory per build unit, target/<triple>/release/build/<package>/<hash>/out/,
+# and tells tools to "use Cargo's JSON messages to locate build artifacts".
+# Cargo 1.99 changed nothing here. So every library path, here and in the
+# builder (--extern and the -L dependency= directories,
+# crates/builder/src/workspace.rs), is read from the artifact messages
+# (artifacts.jsonl), and no directory under target/ is assumed.
+#
+# A target directory another compiler built is discarded whole: nothing it
+# holds is reused, and its layout may be another one.
+built_by=$("$SYSROOT/bin/rustc" -V)
+if [ -d "$DIR/rust/target" ] && [ "$(cat "$DIR/rust/target/.built-by" 2>/dev/null)" != "$built_by" ]; then
+  rm -rf "$DIR/rust/target"
+fi
+if [ -f "$DIR/rust/artifacts.jsonl" ]; then
+  mv "$DIR/rust/artifacts.jsonl" "$tmp/previous.jsonl"
+fi
 "${cargo_env[@]}" CARGO_ENCODED_RUSTFLAGS="$rustflags" cargo build --release --locked --offline \
-  --target wasm32-wasip1 --message-format=json --manifest-path "$manifest" >"$DIR/rust/artifacts.jsonl"
-# Libraries from earlier runs with other flags or versions are never linked
-# (jobs find dependencies by hash) but take space: keep only what this
-# build reported.
-grep -o '"filenames":\[[^]]*\]' "$DIR/rust/artifacts.jsonl" | grep -o '"/[^"]*"' | tr -d '"' | sort -u >"$tmp/keep"
-find "$DIR/rust/target/wasm32-wasip1/release/deps" "$DIR/rust/target/release/deps" -type f \
-  \( -name '*.rlib' -o -name '*.rmeta' -o -name '*.so' \) | sort | comm -23 - "$tmp/keep" | xargs -r rm -f
+  --target wasm32-wasip1 --message-format=json --manifest-path "$manifest" >"$tmp/artifacts.jsonl"
+mkdir -p "$DIR/rust/target"
+echo "$built_by" >"$DIR/rust/target/.built-by"
+# Every file cargo reported, one per line.
+filenames() {
+  grep -o '"filenames":\[[^]]*\]' "$1" | grep -o '"/[^"]*"' | tr -d '"' | sort -u
+}
+# Libraries from an earlier run with other flags or a changed lockfile are
+# never linked (jobs name each blessed crate's file, and rustc picks the rest
+# by hash) but take space: remove what the previous run reported and this
+# one did not, and the directories that leaves empty.
+if [ -f "$tmp/previous.jsonl" ]; then
+  comm -23 <(filenames "$tmp/previous.jsonl") <(filenames "$tmp/artifacts.jsonl") | xargs -r rm -f
+  find "$DIR/rust/target" -mindepth 1 -type d -empty -delete
+fi
+# Every reported file exists, or the workspace is not what jobs expect.
+missing=$(filenames "$tmp/artifacts.jsonl" | while read -r f; do [ -e "$f" ] || echo "$f"; done)
+[ -z "$missing" ] || fail "cargo reported files that do not exist: $missing"
+mv "$tmp/artifacts.jsonl" "$DIR/rust/artifacts.jsonl"
 # Registry indexes and downloaded archives are not needed by jobs.
 rm -rf "$DIR/rust/cargo-home/registry/cache" "$DIR/rust/cargo-home/registry/index"
 echo "builder-toolchains: Rust libraries ready ($((SECONDS - started)) s)"
