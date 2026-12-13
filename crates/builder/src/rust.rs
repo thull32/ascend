@@ -9,18 +9,19 @@ use crate::builder::{Built, JobDir, file_too_large, read_wasm};
 use crate::diagnostics::{Scrubber, first_line, general};
 use crate::process::{Ran, command, run};
 use crate::workspace::{RustToolchain, Workspace};
-use crate::{BuildError, BuildRequest, Diagnostic, DiagnosticFile, Severity};
+use crate::{BuildError, BuildRequest, Diagnostic, DiagnosticFile, Severity, silencing};
 
 const SOURCE: &str = "src/lib.rs";
 const TESTS: &str = "tests/tests.rs";
 
-/// The learner's lints. `--force-warn` rather than `-W`, so attributes in
-/// the learner's file (`#![allow(clippy::all)]`, `#[allow(unused)]`) cannot
-/// switch them off; a learner may still raise them to errors. Clippy's
-/// deny-by-default `correctness` lints become warnings, which fail the
-/// exercise just the same and still let the tests run. (`warnings` itself
-/// cannot be forced; these groups cover rustc's warn-by-default lints that
-/// matter here.)
+/// The learner's lints, on top of rustc's warn-by-default ones, with `-W`:
+/// `allow`s inside a dependency's macro expansion (`tokio::select!` binds a
+/// pattern twice under its own `#[allow(unused_variables)]`) keep working, as
+/// in any real project. The learner's own `allow` and `expect` attributes are
+/// reported instead (`crate::silencing`), so they fail the lint check rather
+/// than switch lints off. Clippy's deny-by-default `correctness` lints become
+/// warnings, which fail the exercise just the same and still let the tests
+/// run; a learner may raise any lint to an error.
 const DEFAULT_LINTS: [&str; 3] = ["clippy::all", "unused", "nonstandard_style"];
 
 pub(crate) async fn build(
@@ -39,21 +40,35 @@ pub(crate) async fn build(
     job.mkdir("src")?;
     job.mkdir("tests")?;
     job.mkdir("out")?;
+    job.mkdir("out/silencing")?;
     job.write(SOURCE, &req.source)?;
     job.write(TESTS, &req.tests)?;
 
-    // Step 1: the learner's crate, linted, to an rlib.
+    // Step 1: the learner's crate, linted, to an rlib. Beside it, a
+    // check-only run with the same lints forbidden, whose conflicts locate
+    // every `allow` and `expect` the learner wrote (crate::silencing).
+    let lints = || DEFAULT_LINTS.iter().copied().chain(req.lints.iter().map(String::as_str));
     let mut lib = compiler(&toolchain.clippy_driver, toolchain, job);
     lib.args(["--crate-name", "exercise", "--crate-type", "lib", "--out-dir", "out"]);
-    for lint in DEFAULT_LINTS.iter().copied().chain(req.lints.iter().map(String::as_str)) {
-        lib.args(["--force-warn", lint]);
+    for lint in lints() {
+        lib.args(["-W", lint]);
     }
     lib.arg(SOURCE);
-    let ran = run(lib, deadline, job.limits()).await?;
-    if ran.file_too_large {
+    let mut detect = compiler(&toolchain.clippy_driver, toolchain, job);
+    detect.args(["--crate-name", "exercise", "--crate-type", "lib", "--emit=metadata", "--out-dir", "out/silencing"]);
+    detect.args(["-F", "warnings"]);
+    for lint in lints() {
+        detect.args(["-F", lint]);
+    }
+    detect.arg(SOURCE);
+    let (ran, detected) = tokio::join!(run(lib, deadline, job.limits()), run(detect, deadline, job.limits()));
+    let (ran, detected) = (ran?, detected?);
+    if ran.file_too_large || detected.file_too_large {
         return Ok(Built { diagnostics: vec![file_too_large(job.limits())], wasm: None, timed_out: false });
     }
     let mut diagnostics = step_diagnostics(&ran, DiagnosticFile::Source, SOURCE, &scrub);
+    diagnostics.extend(silencing::rust(&detected.stderr, SOURCE, &req.source));
+    let ran = Ran { timed_out: ran.timed_out || detected.timed_out, ..ran };
     if ran.timed_out || diagnostics.iter().any(|d| d.severity == Severity::Error) {
         return Ok(Built { diagnostics, wasm: None, timed_out: ran.timed_out });
     }

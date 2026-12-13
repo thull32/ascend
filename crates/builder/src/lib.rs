@@ -23,13 +23,18 @@
 //!
 //! - **Rust.** `clippy-driver` compiles the learner's `src/lib.rs` as the
 //!   library crate `exercise` (edition 2024) with clippy's default lints and
-//!   rustc's warnings, producing the rlib and the diagnostics in one pass;
-//!   then `rustc --test` compiles the test file against it with lints capped.
+//!   rustc's warnings (`-W`), producing the rlib and the diagnostics in one
+//!   pass; beside it, a check-only run with the same lints forbidden finds
+//!   every `allow` or `expect` the learner wrote, each reported as a
+//!   `lint_silenced` warning (`silencing`). Then `rustc --test` compiles the
+//!   test file against the rlib with lints capped.
 //!   Both call the compiler directly with `--extern` paths recorded when the
 //!   workspace was prepared, so no cargo, no lock and no registry.
 //! - **Go.** `go test -c` in a module named `exercise`, `GOOS=wasip1
 //!   GOARCH=wasm`, with the prepared module and build caches and the proxy
-//!   off; then `go vet` and (when installed) `staticcheck` for warnings.
+//!   off; then `go vet` and (when installed) `staticcheck` for warnings, and
+//!   a `lint_silenced` warning for each staticcheck `//lint:ignore` or
+//!   `//lint:file-ignore` directive in the learner's file.
 //!
 //! The library has no HTTP types unless feature `server` is on, which adds
 //! [`service`] and the `ascend-builder` binary that serves it.
@@ -41,6 +46,7 @@ mod process;
 mod rust;
 #[cfg(feature = "server")]
 pub mod service;
+mod silencing;
 mod workspace;
 
 use std::path::PathBuf;

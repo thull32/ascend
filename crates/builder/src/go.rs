@@ -14,7 +14,7 @@ use crate::builder::{Built, JobDir, file_too_large, read_wasm};
 use crate::diagnostics::{Scrubber, first_line, general};
 use crate::process::{Ran, command, run};
 use crate::workspace::{GoToolchain, Workspace};
-use crate::{BuildError, BuildRequest, Diagnostic, DiagnosticFile, Severity};
+use crate::{BuildError, BuildRequest, Diagnostic, DiagnosticFile, Severity, silencing};
 
 const SOURCE: &str = "exercise.go";
 const TESTS: &str = "exercise_test.go";
@@ -102,7 +102,9 @@ pub(crate) async fn build(
         return Ok(Built { diagnostics, wasm: None, timed_out: false });
     }
 
-    let mut diagnostics = Vec::new();
+    // staticcheck honours `//lint:ignore` and `//lint:file-ignore` in the
+    // learner's file; each is a warning of its own (crate::silencing).
+    let mut diagnostics = silencing::go(&req.source, SOURCE);
     let mut timed_out = vet.timed_out;
     diagnostics
         .extend(lint_diagnostics(&vet, "vet", &scrub, |text| parse_text(text, Severity::Warning, Some("vet"), &scrub)));
