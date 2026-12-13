@@ -53,7 +53,7 @@ reported with its first differing line.
 Compiling is native and batched: every block and example file needing a
 compiler becomes a target of one generated Cargo project (one `cargo check
 --examples --keep-going` run) or a directory of one generated Go module (one
-`go list` and one `go build`). Both live in a persistent cache directory
+`go list` and one `go build -o /dev/null`). Both live in a persistent cache directory
 (default target/code-blocks, or --cache-dir, or $CODE_BLOCKS_CACHE) holding
 their own CARGO_HOME, GOMODCACHE and GOCACHE; targets are named by a hash of
 their code, so a second run recompiles only what changed. Dependencies come
@@ -787,7 +787,11 @@ class Go:
                 u.status = "missing" if u.missing else "errors"
         if not clean:
             return None
-        r = run(["go", "build", *[f"./{n}" for n in clean]], self.dir, self.offline, COMPILE_TIMEOUT)
+        # `-o /dev/null` discards every result. Without it, one main package
+        # alone is written to ./b_<hash>, its own directory, and go build
+        # refuses ("build output ... already exists and is a directory").
+        r = run(["go", "build", "-o", os.devnull, *[f"./{n}" for n in clean]], self.dir, self.offline,
+                COMPILE_TIMEOUT)
         current = None
         per: dict[str, list[str]] = {}
         for line in r.stderr.splitlines():

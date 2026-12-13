@@ -624,6 +624,47 @@ class CheckCodeBlocks(unittest.TestCase):
         self.assertIsNotNone(ccb.classify("rust repo:a.rs repo:b.rs")[3])
 
 
+@unittest.skipUnless(shutil.which("go") is not None or REQUIRED, "go is not on PATH")
+class OneGoTarget(unittest.TestCase):
+    """A single main package is all go build gets: it must not try to write
+    the program over the package's own directory."""
+
+    def test_one_main_package(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="code-blocks-one-go-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        content = tmp / "content" / "tracks"
+        module = content / "17-go" / "01-basics"
+        module.mkdir(parents=True)
+        (content / "17-go" / "track.md").write_text("---\nslug: go\ntitle: Go\nelective: true\n---\nGo.\n")
+        (module / "module.md").write_text("---\nslug: basics\ntitle: Basics\n---\nBasics.\n")
+        (module / "01-one.md").write_text(md(f"""
+            ---
+            slug: one
+            title: One program
+            ---
+            {T}go
+            	fmt.Println("one")
+            {T}
+            """))
+        examples = tmp / "examples"
+        (examples / "go" / "basics" / "one").mkdir(parents=True)
+        for f in ("go.mod", "go.sum"):
+            shutil.copy(ROOT / "solutions" / "examples" / "go" / f, examples / "go" / f)
+        (examples / "go" / "basics" / "one" / "main.go").write_text(md("""
+            package main
+
+            import "fmt"
+
+            func main() {
+            	fmt.Println("one")
+            }
+            """))
+        cache = pathlib.Path(os.environ.get("CODE_BLOCKS_CACHE") or ROOT / "target" / "code-blocks")
+        report = ccb.check(content, examples, cache, [], require=True, repo_root=tmp, require_pinned=False)
+        self.assertEqual(report.problems(), [])
+        self.assertEqual((report.stats["excerpts"], report.stats["examples"]), (1, 1))
+
+
 class Excerpts(unittest.TestCase):
     """Matching rules that need no compiler."""
 
