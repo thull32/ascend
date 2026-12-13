@@ -27,8 +27,8 @@ publish = false
 path = "lib.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["full"] }
-axum = "0.8"
+tokio = { version = "1", features = ["full", "test-util"] }
+axum = { version = "0.8", features = ["macros"] }
 tower = { version = "0.5", features = ["util", "timeout", "limit"] }
 tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "request-id", "cors"] }
 http-body-util = "0.1"
@@ -40,6 +40,9 @@ futures = "0.3"
 bytes = "1"
 itertools = "0.15"
 rayon = "1"
+parking_lot = "0.12"
+async-trait = "0.1"
+trait-variant = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
