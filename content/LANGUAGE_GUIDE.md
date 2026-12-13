@@ -227,7 +227,8 @@ Fields that differ from the Python and JavaScript form:
   it is the point of the exercise (`clippy::unwrap_used`, `clippy::clone_on_ref_ptr`).
 - `forbid` (optional) is a list of `{pattern, message}`: a regular expression matched against the
   learner's file with comments removed (string literals are kept as written, so a rule can match an
-  import path such as `"sync/atomic"`), and what to tell them when it matches. Use it for a constraint no
+  import path such as `"sync/atomic"`), and what to tell them when it matches. Patterns use the
+  syntax of Rust's `regex` crate: no lookaround and no backreferences. Use it for a constraint no
   lint expresses ("without `.clone()`", "without `panic`"). Keep patterns narrow; a learner should never
   trip one by accident.
 - `time_limit_ms` is per test (default 3000).
