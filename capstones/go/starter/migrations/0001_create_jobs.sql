@@ -1,0 +1,11 @@
+-- Milestone 3: the jobs table, applied at start-up by migrations.Apply.
+--
+-- It holds every member of a job (SPEC.md, "The job resource"), with
+-- Postgres types that keep what the spec promises: microsecond times, JSON
+-- payloads and results, a uuid key. It also holds each job's idempotency key
+-- and the fingerprint of the request that used it, unique per queue.
+--
+-- Make the database refuse what the rules forbid (CHECK constraints): a
+-- state outside the five, a running job without a worker and lease, a
+-- result on a job that has not succeeded. And index for the two queries a
+-- claim makes: due queued jobs in claim order, and expired leases.
