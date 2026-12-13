@@ -121,14 +121,16 @@ async fn main() -> anyhow::Result<()> {
     let app = app::build(state.clone());
 
     // Background maintenance, hourly: sweep expired sessions and email
-    // links, prune rate-limiter state, apply the retention policy and send
-    // the weekly admin digest when it is due.
+    // links, prune rate-limiter state, apply the retention policy, send the
+    // weekly admin digest when it is due and the daily reminders learners
+    // asked for.
     {
         let auth = state.auth.clone();
         let limiter = state.limiter.clone();
         let review = state.review.clone();
         let db = state.db.clone();
         let (digest, mailer) = (state.digest.clone(), state.mailer.clone());
+        let (daily, origin) = (state.daily.clone(), state.config.public_origin.clone());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(3600));
             loop {
@@ -152,6 +154,12 @@ async fn main() -> anyhow::Result<()> {
                     Ok(Some(n)) => tracing::info!(recipients = n, "sent the weekly admin digest"),
                     Ok(None) => {}
                     Err(e) => tracing::warn!(error = %e, "weekly admin digest failed"),
+                }
+                // Each learner at most once a day across replicas.
+                match daily.send_reminders(&mailer, &origin).await {
+                    Ok(n) if n > 0 => tracing::info!(sent = n, "sent daily reminders"),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "daily reminders failed"),
                 }
             }
         });

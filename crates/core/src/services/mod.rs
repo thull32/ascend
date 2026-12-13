@@ -6,6 +6,7 @@ pub mod admin;
 pub mod audio;
 pub mod building;
 pub mod comments;
+pub mod daily;
 pub mod digest;
 pub mod electives;
 pub mod funnel;

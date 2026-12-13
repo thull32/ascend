@@ -9,7 +9,7 @@ interface AuthState {
   login: (email: string, password: string) => Promise<User>;
   register: (email: string, password: string, display_name: string, invite?: string) => Promise<User>;
   logout: () => Promise<void>;
-  update: (patch: Partial<Pick<User, "display_name" | "target_company" | "target_level" | "weekly_hours" | "preferred_language" | "timezone">> & { onboarded?: boolean }) => Promise<User>;
+  update: (patch: Partial<Pick<User, "display_name" | "target_company" | "target_level" | "weekly_hours" | "preferred_language" | "timezone" | "daily_minutes" | "reminder_hour">> & { onboarded?: boolean }) => Promise<User>;
 }
 
 /** This device's IANA time zone, if the browser reports a real one. */

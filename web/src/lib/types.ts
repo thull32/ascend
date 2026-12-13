@@ -14,6 +14,10 @@ export interface User {
   preferred_language: "python" | "javascript" | "typescript";
   /** IANA time zone; streak days are counted in it. null means UTC. */
   timezone: string | null;
+  /** The daily goal, in minutes of active study (5 to 240). */
+  daily_minutes: number;
+  /** Local hour (0 to 23) for the reminder email; null means no reminder. */
+  reminder_hour: number | null;
   /** The learner followed a verification or password-reset link. */
   email_verified: boolean;
   onboarded: boolean;
@@ -400,6 +404,122 @@ export interface Interview {
   ended_at: string | null;
   /** Last change; while grading, when grading began. */
   updated_at: string;
+}
+
+// The daily goal (crates/core/src/services/daily.rs). Dates are the
+// learner's local days as "YYYY-MM-DD".
+
+export interface Streak {
+  /** Consecutive active days ending today, or yesterday while today is open. */
+  days: number;
+  longest: number;
+  /** Missed days the streak forgave. */
+  frozen: string[];
+  /** Missing today would be forgiven. */
+  freeze_available: boolean;
+}
+
+export interface ReviewPlan {
+  /** Questions answered today. */
+  done: number;
+  /** Questions waiting in today's review. */
+  remaining: number;
+}
+
+export interface CodePlan {
+  kind: "problem" | "exercise";
+  slug: string;
+  title: string;
+  difficulty: Difficulty | null;
+  /** Where to open it in the app. */
+  path: string;
+  /** Submitted an attempt today. */
+  attempted: boolean;
+  passed: boolean;
+  /** Every problem is solved; this one is offered again. */
+  again: boolean;
+}
+
+export interface LessonPlan {
+  slug: string;
+  title: string;
+  module_title: string;
+  minutes: number;
+}
+
+export interface ElectiveLessonPlan extends LessonPlan {
+  track_slug: string;
+  track_title: string;
+}
+
+export interface CalendarDay {
+  day: string;
+  minutes: number;
+  /** A completed step that day: it counts toward the streak. */
+  active: boolean;
+  goal_met: boolean;
+  /** A missed day the streak forgave. */
+  frozen: boolean;
+}
+
+export interface DailyBadge {
+  id: string;
+  title: string;
+  description: string;
+  /** Null until earned. */
+  earned_at: string | null;
+  /** Earned by the request that returned it: celebrate once. */
+  new: boolean;
+}
+
+export interface Daily {
+  /** Today where the learner is. */
+  day: string;
+  goal_minutes: number;
+  minutes: number;
+  goal_met: boolean;
+  streak: Streak;
+  review: ReviewPlan;
+  code: CodePlan | null;
+  /** The core roadmap's next lesson. */
+  lesson: LessonPlan | null;
+  /** The next lesson of each elective track the learner is enrolled in and has not finished. */
+  electives: ElectiveLessonPlan[];
+  /** Days with anything on them in the last 126, oldest first. */
+  calendar: CalendarDay[];
+  /** The whole catalogue, earned or not. */
+  badges: DailyBadge[];
+}
+
+export interface DailyBeat {
+  minutes: number;
+  goal_minutes: number;
+  goal_met: boolean;
+}
+
+export interface ReviewQuestion {
+  /** `<lesson key>#<n>` */
+  id: string;
+  lesson: string;
+  lesson_title: string;
+  q: string;
+  options: string[];
+  /** Not asked before. */
+  new: boolean;
+}
+
+export interface ReviewSession {
+  done: number;
+  target: number;
+  questions: ReviewQuestion[];
+}
+
+export interface ReviewAnswer {
+  correct: boolean;
+  answer: number;
+  explanation: string;
+  /** When the question comes back. */
+  due: string;
 }
 
 export interface ApiErrorBody {

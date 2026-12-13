@@ -251,6 +251,23 @@ async fn state_from_one_test_does_not_leak_into_the_next() {
     assert_eq!(passed(&o), [true, true], "{}", summary(&o));
 }
 
+/// Unlike the interpreters (Python gets a read-only `/lib`), a test binary
+/// gets no preopened directory at all, so no path reaches the host: reads,
+/// listings and writes, absolute or relative, all fail inside the guest.
+#[tokio::test]
+async fn test_binaries_see_no_files_at_all() {
+    let Some((g, rust, go)) = setup() else { return };
+    for (harness, wasm, test) in
+        [(TestHarness::Libtest, rust, "sees_no_files"), (TestHarness::GoTest, go, "TestSeesNoFiles")]
+    {
+        let o = g.run_program(job(harness, wasm, &[test], 2000)).await.unwrap();
+        assert_eq!(passed(&o), [true], "{harness:?}: {}", summary(&o));
+        let lines: Vec<&str> = o.tests[0].output.lines().collect();
+        assert_eq!(lines.len(), 6, "{harness:?}: one line per probe: {}", o.tests[0].output);
+        assert!(lines.iter().all(|l| l.ends_with(": blocked")), "{harness:?}: {}", o.tests[0].output);
+    }
+}
+
 #[tokio::test]
 async fn go_deadlocks_fail_cleanly_and_goroutines_contexts_and_httptest_work() {
     let Some((g, _, go)) = setup() else { return };

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use sea_orm::sea_query;
 use sea_orm::*;
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::content::Curriculum;
 use crate::entities::prelude::*;
-use crate::entities::{activity_days, lesson_progress, module_preferences, quiz_attempts, submissions};
+use crate::entities::{lesson_progress, module_preferences, quiz_attempts, submissions};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +58,12 @@ impl ModulePreference {
 /// Everything the dashboard needs, in one round trip of a few small queries.
 #[derive(Debug, Serialize)]
 pub struct ProgressSummary {
+    /// Finished lessons among the [`Self::lessons_total`] counted.
     pub lessons_completed: usize,
+    /// The lessons on the learner's path: the core curriculum's, plus those
+    /// of the elective tracks they are enrolled in. Other electives' lessons
+    /// are not counted, finished or not (they stay in [`Self::per_track`]
+    /// and [`Self::completed_slugs`], and keep their XP).
     pub lessons_total: usize,
     pub lessons_in_progress: usize,
     pub problems_solved: usize,
@@ -180,6 +185,8 @@ impl ProgressService {
             .all(&self.db)
             .await?;
         let quizzes = QuizAttempts::find().filter(quiz_attempts::Column::UserId.eq(user_id)).all(&self.db).await?;
+        let enrolled =
+            super::electives::ElectiveService::new(self.db.clone(), self.curriculum.clone()).enrolled(user_id).await?;
 
         let completed: Vec<String> =
             progress.iter().filter(|p| p.status == "completed").map(|p| p.lesson_slug.clone()).collect();
@@ -187,17 +194,11 @@ impl ProgressService {
             progress.iter().filter(|p| p.status == "in_progress").map(|p| p.lesson_slug.clone()).collect();
 
         // Streak: consecutive days in the learner's time zone (ending today
-        // or yesterday) with any learning activity, from the activity log.
+        // or yesterday) with any learning activity, from the activity log;
+        // one missed day a week is forgiven.
         let today = super::activity::today(&self.db, user_id).await?;
-        let days: Vec<chrono::NaiveDate> = ActivityDays::find()
-            .select_only()
-            .column(activity_days::Column::Day)
-            .filter(activity_days::Column::UserId.eq(user_id))
-            .filter(activity_days::Column::Day.gte(today - Duration::days(400)))
-            .into_tuple()
-            .all(&self.db)
-            .await?;
-        let streak = compute_streak(&days, today);
+        let days = super::activity::days(&self.db, user_id, today).await?;
+        let streak = super::activity::streak(&days, today).days;
 
         // A quiz counts once per lesson, however many times it is retaken:
         // XP must reward learning, not repetition.
@@ -210,7 +211,7 @@ impl ProgressService {
         let xp = completed.len() as u64 * 50 + solved.len() as u64 * 100 + quizzes_passed as u64 * 30;
 
         let completed_set: std::collections::HashSet<&str> = completed.iter().map(String::as_str).collect();
-        let per_track = self
+        let per_track: Vec<TrackProgress> = self
             .curriculum
             .tracks
             .iter()
@@ -225,10 +226,15 @@ impl ProgressService {
                     .count(),
             })
             .collect();
+        // The learner's path: core tracks and the electives they joined.
+        let on_path = |slug: &str| self.curriculum.track(slug).is_some_and(|t| !t.elective || enrolled.contains(slug));
+        let counted = || per_track.iter().filter(|t| on_path(&t.track_slug));
+        let (lessons_completed, lessons_total) =
+            (counted().map(|t| t.completed).sum(), counted().map(|t| t.total).sum());
 
         Ok(ProgressSummary {
-            lessons_completed: completed.len(),
-            lessons_total: self.curriculum.lesson_count(),
+            lessons_completed,
+            lessons_total,
             lessons_in_progress: in_progress.len(),
             problems_solved: solved.len(),
             problems_total: self.curriculum.problems.len(),
@@ -245,36 +251,5 @@ impl ProgressService {
                 .collect(),
             per_track,
         })
-    }
-}
-
-fn compute_streak(days: &[chrono::NaiveDate], today: chrono::NaiveDate) -> u32 {
-    let mut streak = 0u32;
-    let mut cursor = today;
-    let set: std::collections::HashSet<_> = days.iter().copied().collect();
-    // Allow the streak to be "alive" if the last activity was yesterday.
-    if !set.contains(&cursor) {
-        cursor -= Duration::days(1);
-    }
-    while set.contains(&cursor) {
-        streak += 1;
-        cursor -= Duration::days(1);
-    }
-    streak
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::NaiveDate;
-
-    #[test]
-    fn streak_counts_consecutive_days() {
-        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
-        let today = d("2026-09-26");
-        assert_eq!(compute_streak(&[d("2026-09-24"), d("2026-09-25"), d("2026-09-26")], today), 3);
-        assert_eq!(compute_streak(&[d("2026-09-24"), d("2026-09-25")], today), 2);
-        assert_eq!(compute_streak(&[d("2026-09-20")], today), 0);
-        assert_eq!(compute_streak(&[], today), 0);
     }
 }

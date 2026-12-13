@@ -33,10 +33,10 @@ use crate::error::{AppError, AppResult};
 /// Days until a question in box b (1-based) is due again.
 pub const GAP_DAYS: [u64; 7] = [1, 2, 4, 8, 16, 32, 64];
 /// Questions in a review.
-const TARGET: usize = 8;
+pub(crate) const TARGET: usize = 8;
 /// New questions a day, and from any one lesson.
-const MAX_NEW: usize = 5;
-const NEW_PER_LESSON: usize = 2;
+pub(crate) const MAX_NEW: usize = 5;
+pub(crate) const NEW_PER_LESSON: usize = 2;
 /// The clips are 96 kbit/s constant bitrate, so time is bytes * 8 / 96,000.
 const BYTES_PER_SECOND: f64 = 96_000.0 / 8.0;
 
@@ -75,7 +75,7 @@ pub struct ReviewService {
     curriculum: Arc<Curriculum>,
 }
 
-fn gap(box_: i16) -> Days {
+pub(crate) fn gap(box_: i16) -> Days {
     Days::new(GAP_DAYS[(box_.clamp(1, GAP_DAYS.len() as i16) - 1) as usize])
 }
 
@@ -180,26 +180,13 @@ impl ReviewService {
             return Ok(picked);
         }
         // New questions, from the lessons studied most recently.
-        let lessons = self
-            .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "SELECT lesson FROM ( \
-                   SELECT lesson_slug AS lesson, updated_at AS at FROM lesson_progress WHERE user_id = $1 \
-                   UNION ALL SELECT lesson, heard_at FROM audio_listens \
-                     WHERE user_id = $1 AND heard_at IS NOT NULL AND lesson IS NOT NULL \
-                   UNION ALL SELECT lesson_slug, created_at FROM quiz_attempts WHERE user_id = $1 \
-                 ) studied GROUP BY lesson ORDER BY max(at) DESC LIMIT 50",
-                [user_id.into()],
-            ))
-            .await?;
+        let lessons = studied_lessons(&self.db, user_id).await?;
         let mut by_lesson: HashMap<&str, Vec<u32>> = HashMap::new();
         for q in &manifest.questions {
             by_lesson.entry(q.lesson.as_str()).or_default().push(q.question);
         }
         let mut new = 0;
-        for r in lessons {
-            let lesson: String = r.try_get("", "lesson")?;
+        for lesson in lessons {
             let mut numbers = by_lesson.get(lesson.as_str()).cloned().unwrap_or_default();
             numbers.sort_unstable();
             let mut from_this = 0;
@@ -347,7 +334,7 @@ impl ReviewService {
     }
 }
 
-async fn schedule<C: ConnectionTrait>(
+pub(crate) async fn schedule<C: ConnectionTrait>(
     db: &C,
     user_id: Uuid,
     question: &str,
@@ -362,6 +349,24 @@ async fn schedule<C: ConnectionTrait>(
     ))
     .await?;
     Ok(())
+}
+
+/// The lessons a learner studied, heard or was quizzed on most recently,
+/// newest first: where new review questions come from.
+pub(crate) async fn studied_lessons<C: ConnectionTrait>(db: &C, user_id: Uuid) -> AppResult<Vec<String>> {
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT lesson FROM ( \
+               SELECT lesson_slug AS lesson, updated_at AS at FROM lesson_progress WHERE user_id = $1 \
+               UNION ALL SELECT lesson, heard_at FROM audio_listens \
+                 WHERE user_id = $1 AND heard_at IS NOT NULL AND lesson IS NOT NULL \
+               UNION ALL SELECT lesson_slug, created_at FROM quiz_attempts WHERE user_id = $1 \
+             ) studied GROUP BY lesson ORDER BY max(at) DESC LIMIT 50",
+            [user_id.into()],
+        ))
+        .await?;
+    Ok(rows.iter().map(|r| r.try_get("", "lesson")).collect::<Result<_, DbErr>>()?)
 }
 
 /// A graded quiz feeds the schedule: a missed question goes to box 1, due

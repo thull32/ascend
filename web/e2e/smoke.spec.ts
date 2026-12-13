@@ -188,6 +188,49 @@ test.describe("authenticated flows", () => {
     void request;
   });
 
+  test("daily plan: lesson, review, streak, calendar and badge", async ({ page }) => {
+    await register(page);
+    await page.goto("/dashboard");
+    await expect(page.getByRole("img", { name: "0 of 15 minutes today" })).toBeVisible();
+    await expect(page.getByText("Nothing due yet")).toBeVisible();
+    await expect(page.getByRole("link", { name: /^Code/ })).toHaveAttribute("href", /^\/practice\//);
+    await expect(page.getByText(/^No badges yet/)).toBeVisible();
+
+    // Finishing a lesson puts its quiz questions into today's review.
+    await page.getByTestId("continue").click();
+    await expect(page).toHaveURL(/\/learn\//);
+    await page.getByTestId("mark-complete").click();
+    await expect(page.getByTestId("mark-complete")).toHaveText("Read");
+    await page.goto("/dashboard");
+    const review = page.getByRole("link", { name: /questions? waiting/ });
+    await expect(review).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "New badge" })).toContainText("First lesson");
+
+    // Answer whatever the review offers until it is finished.
+    await review.click();
+    await expect(page).toHaveURL(/\/review$/);
+    const finished = page.getByRole("heading", { name: "Today's review is done" });
+    const option = page.getByRole("radio").first();
+    let answered = 0;
+    for (;;) {
+      await expect(option.or(finished)).toBeVisible();
+      if (await finished.isVisible()) break;
+      await option.check();
+      await page.getByRole("button", { name: "Check", exact: true }).click();
+      await expect(page.getByText(/^(Right|Not quite)$/)).toBeVisible();
+      await expect(page.getByText(/This question comes back/)).toBeVisible();
+      answered++;
+      await page.getByRole("button", { name: /^(Next|Finish)/ }).click();
+    }
+    expect(answered).toBeGreaterThan(0);
+
+    await page.goto("/dashboard");
+    await expect(page.getByRole("link", { name: /questions? answered/ })).toContainText("Done");
+    await expect(page.getByText("day streak", { exact: true }).locator("xpath=preceding-sibling::div[1]")).toHaveText(/^\s*1\s*$/);
+    const calendar = page.getByRole("group", { name: /Activity over the last 18 weeks/ });
+    await expect(calendar.getByRole("img").last()).toHaveAttribute("aria-label", /completed a step/);
+  });
+
   test("profile update and logout everywhere", async ({ page }) => {
     await register(page);
     await page.goto("/profile");

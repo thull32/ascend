@@ -125,3 +125,25 @@ func TestHTTP(t *testing.T) {
 func TestSleeps(t *testing.T) {
 	time.Sleep(time.Hour)
 }
+
+// Test binaries get no preopened directory: every path, absolute or
+// relative, read or write, must fail. Prints one line per probe.
+func TestSeesNoFiles(t *testing.T) {
+	probe := func(what string, err error) {
+		if err != nil {
+			fmt.Printf("%s: blocked\n", what)
+		} else {
+			fmt.Printf("%s: ALLOWED\n", what)
+		}
+	}
+	_, err := os.ReadFile("/etc/passwd")
+	probe("read /etc/passwd", err)
+	_, err = os.ReadDir("/")
+	probe("list /", err)
+	_, err = os.ReadDir(".")
+	probe("list .", err)
+	_, err = os.ReadFile("../go.mod")
+	probe("read ../go.mod", err)
+	probe("create probe", os.WriteFile("ascend_probe", []byte("x"), 0o644))
+	probe("create /tmp/probe", os.WriteFile("/tmp/ascend_probe", []byte("x"), 0o644))
+}

@@ -92,3 +92,20 @@ fn prints_then_passes() {
 fn sleeps() {
     std::thread::sleep(std::time::Duration::from_secs(3600));
 }
+
+/// Test binaries get no preopened directory: every path, absolute or
+/// relative, read or write, must fail. Prints one line per probe.
+#[test]
+fn sees_no_files() {
+    let probes: [(&str, std::io::Result<()>); 6] = [
+        ("read /etc/passwd", std::fs::read("/etc/passwd").map(drop)),
+        ("list /", std::fs::read_dir("/").map(drop)),
+        ("list .", std::fs::read_dir(".").map(drop)),
+        ("read ../Cargo.toml", std::fs::read("../Cargo.toml").map(drop)),
+        ("create probe", std::fs::write("ascend_probe", b"x")),
+        ("create /tmp/probe", std::fs::write("/tmp/ascend_probe", b"x")),
+    ];
+    for (what, result) in probes {
+        println!("{what}: {}", if result.is_err() { "blocked" } else { "ALLOWED" });
+    }
+}
