@@ -61,7 +61,7 @@ pub async fn run() -> anyhow::Result<()> {
 
 /// A `/run` body: the module as base64 (4 bytes per 3) and a little JSON
 /// around it.
-const RUN_BODY_LIMIT: usize = MAX_PROGRAM_BYTES / 3 * 4 + (1 << 20);
+pub const RUN_BODY_LIMIT: usize = MAX_PROGRAM_BYTES / 3 * 4 + (1 << 20);
 
 /// The service's routes: `GET /healthz`, `POST /grade` (a function-style
 /// job) and `POST /run` (a compiled test binary), the last two behind the

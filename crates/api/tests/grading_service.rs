@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ascend_api::grading_service::RUN_BODY_LIMIT;
 use ascend_core::services::grading::RemoteGrader;
 use ascend_grader::{Expected, GradeError, Grader, Job, Language, Options, ProgramJob, TestHarness};
 use serde_json::json;
@@ -29,6 +30,36 @@ async fn start(g: Grader) -> String {
     let app = ascend_api::grading_service::router(g, TOKEN);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}")
+}
+
+/// The status of a `POST /run` written by hand on a fresh connection: the
+/// head, declaring `content_length` bytes, then `body` (possibly fewer),
+/// then the response is read. Fails if no response comes within 30 s.
+async fn raw_post_status(url: &str, token: Option<&str>, content_length: usize, body: &[u8]) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = url.strip_prefix("http://").unwrap();
+    let exchange = async {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let auth = token.map(|t| format!("authorization: Bearer {t}\r\n")).unwrap_or_default();
+        let head = format!(
+            "POST /run HTTP/1.1\r\nhost: grader\r\n{auth}content-type: application/json\r\n\
+             content-length: {content_length}\r\nconnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
+        // The status line is all that is needed; the connection may stay
+        // open (a body was declared and not sent), so read up to it only.
+        let mut reply = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !reply.windows(2).any(|w| w == b"\r\n") {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(n > 0, "closed without a response: {:?}", String::from_utf8_lossy(&reply));
+            reply.extend_from_slice(&buf[..n]);
+        }
+        let reply = String::from_utf8_lossy(&reply).into_owned();
+        reply.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("not a response: {reply:?}"))
+    };
+    tokio::time::timeout(Duration::from_secs(30), exchange).await.expect("no response within 30 s")
 }
 
 fn job(code: &str) -> Job {
@@ -224,12 +255,18 @@ async fn run_refuses_callers_without_the_token_before_reading_the_body() {
     let client = reqwest::Client::new();
     let r = client.post(format!("{url}/run")).body("{}").send().await.unwrap();
     assert_eq!(r.status(), 401, "no Authorization header");
-    // A body over the limit is refused with the token, and not read without.
-    let huge = vec![b' '; 45 << 20];
-    let r = client.post(format!("{url}/run")).bearer_auth(TOKEN).body(huge.clone()).send().await.unwrap();
-    assert_eq!(r.status(), 413);
-    let r = client.post(format!("{url}/run")).body(huge).send().await;
-    assert!(r.map_or(true, |r| r.status() == 401), "an unauthorised body is refused, not read");
+    // Without the token, the answer comes before the body: the request
+    // declares more than the limit and sends none of it, so a service that
+    // read (or buffered, or parsed) the body would wait for it instead.
+    let over = RUN_BODY_LIMIT + 1;
+    for token in [None, Some("wrong-token-wrong-token-wrong-token-xx")] {
+        assert_eq!(raw_post_status(&url, token, over, b"").await, 401, "{token:?}");
+    }
+    // With it, a body over the limit is read up to the limit and refused.
+    // All of it is sent before the response is read: the service reads
+    // every byte (the last one is what crosses the limit), so it never
+    // closes on unread data, which would reset the connection.
+    assert_eq!(raw_post_status(&url, Some(TOKEN), over, &vec![b' '; over]).await, 413);
     let r = client.post(format!("{url}/run")).bearer_auth(TOKEN).body("{\"harness\": \"cobol\"}").send().await.unwrap();
     assert_eq!(r.status(), 422);
 }
