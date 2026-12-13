@@ -34,6 +34,7 @@
 //! The library has no HTTP types unless feature `server` is on, which adds
 //! [`service`] and the `ascend-builder` binary that serves it.
 mod builder;
+mod caches;
 mod diagnostics;
 mod go;
 mod process;
@@ -48,6 +49,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use builder::Builder;
+pub use caches::CacheTrim;
 
 /// The learner's file and the test file each at most this many bytes.
 pub const MAX_FILE_BYTES: usize = 64 << 10;
@@ -145,6 +147,9 @@ pub enum BuildError {
     Internal(String),
 }
 
+/// See [`Options::file_size_limit`].
+pub const DEFAULT_FILE_SIZE_LIMIT: u64 = 128 << 20;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// Builds at once. A Rust build keeps about one core busy, a cold Go
@@ -156,6 +161,10 @@ pub struct Options {
     /// job's processes are killed (grandchildren included) and the build
     /// reports an error diagnostic.
     pub build_timeout: Duration,
+    /// The largest file any toolchain process may write (`RLIMIT_FSIZE`):
+    /// object files, archives, the test binary, cache entries. A build that
+    /// hits it fails with a `too_large` error diagnostic.
+    pub file_size_limit: u64,
 }
 
 impl Default for Options {
@@ -165,6 +174,7 @@ impl Default for Options {
             slots: (cores / 2).clamp(1, 4),
             queue_timeout: Duration::from_secs(20),
             build_timeout: Duration::from_secs(30),
+            file_size_limit: DEFAULT_FILE_SIZE_LIMIT,
         }
     }
 }

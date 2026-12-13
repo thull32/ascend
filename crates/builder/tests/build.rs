@@ -527,3 +527,41 @@ async fn go_binaries_carry_no_server_paths() {
     assert_no_server_paths(&wasm);
     assert!(contains(&wasm, b"exercise/exercise.go"), "trimmed to the module path");
 }
+
+// ---------- Disk ----------
+
+/// A build that tries to write a file over the size limit fails with an
+/// error diagnostic, not a 500 and not a truncated binary. The limit is
+/// lowered to 4 MiB here; the 16 MiB sources stand in for gigabyte ones.
+#[tokio::test]
+async fn writing_a_file_over_the_size_limit_is_an_error_diagnostic() {
+    let Some(b) = builder_with(Options { file_size_limit: 4 << 20, ..Options::default() }) else { return };
+    let go_tests = "package exercise\n\nimport \"testing\"\n\nfunc TestBig(t *testing.T) {\n\tif len(Big) == 0 {\n\t\tt.Fatal()\n\t}\n}\n";
+    // Go: a 16 MiB string in the package archive; the compiler sees EFBIG.
+    let mut dense = String::from("package exercise\n\nconst s0 = \"0123456789abcdef\"\n");
+    for i in 1..=20 {
+        dense += &format!("const s{i} = s{p} + s{p}\n", p = i - 1);
+    }
+    dense += "\nvar Big = s20\n";
+    let cases = [
+        // rustc writing the rlib is killed by SIGXFSZ.
+        ("rust, library", Language::Rust, "pub static BIG: [u8; 16 << 20] = [1; 16 << 20];\n".to_string(), "#[test]\nfn big() {\n    assert_eq!(exercise::BIG[7], 1);\n}\n".to_string()),
+        // The same in the test crate: rustc writing the object for the link.
+        ("rust, tests", Language::Rust, RUST_ADD.to_string(), "static BIG: [u8; 16 << 20] = [1; 16 << 20];\n\n#[test]\nfn big() {\n    assert_eq!(std::hint::black_box(&BIG)[7], 1);\n}\n".to_string()),
+        ("go, compiler", Language::Go, dense, go_tests.to_string()),
+        // Mostly zeros: small archive, 5 MB binary. The Go linker ignores the
+        // write error and leaves a truncated file; its size gives it away.
+        ("go, linker", Language::Go, "package exercise\n\nvar Big = [16 << 20]byte{1, 2, 3}\n".to_string(), go_tests.to_string()),
+    ];
+    for (name, language, source, tests) in cases {
+        // Unique, so Go cannot answer from its cache.
+        let source = format!("{source}\n// {name} {}\n", std::process::id());
+        let out = build(&b, req(language, &source, &tests)).await;
+        assert!(out.wasm.is_none(), "{name}: no binary");
+        let errors: Vec<_> = out.diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
+        assert_eq!(errors.len(), 1, "{name}: {errors:?}");
+        assert_eq!(errors[0].code.as_deref(), Some("too_large"), "{name}: {errors:?}");
+        assert_eq!(errors[0].file, DiagnosticFile::Source);
+        assert!(errors[0].message.contains("4 MiB"), "{name}: {}", errors[0].message);
+    }
+}
