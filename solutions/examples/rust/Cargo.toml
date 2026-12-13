@@ -46,5 +46,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 secrecy = "0.10"
 dotenvy = "0.15"
 subtle = "2"
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+tracing-opentelemetry = "0.34"
 
 [workspace]
