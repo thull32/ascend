@@ -272,13 +272,11 @@ jobs:
       - run: npx playwright test e2e/smoke.spec.ts
         working-directory: web
       # ---- Rust and Go through the shipped images ----
-      # Not yet: the first Rust and Go exercises are still being written. Once
-      # content/ has one of each, add web/e2e/languages.spec.ts (sign in, solve
-      # a Rust and a Go exercise in the editor, see the server's verdict, then
-      # submit a warning and see the lint check fail) and run it here:
-      #
-      # - run: npx playwright test e2e/languages.spec.ts
-      #   working-directory: web
+      # Sign in, enrol in the Rust track, see a compile error, solve a Rust
+      # and a Go exercise in the editor, and see tests pass while a check
+      # fails, all compiled by the builder container started above.
+      - run: npx playwright test e2e/languages.spec.ts
+        working-directory: web
       - name: Stops gracefully on SIGTERM
         # The binary is PID 1 in a distroless image, so it must handle SIGTERM
         # itself: exit 0 well inside the grace period, having logged the drain.
