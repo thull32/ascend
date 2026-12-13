@@ -565,3 +565,28 @@ async fn writing_a_file_over_the_size_limit_is_an_error_diagnostic() {
         assert!(errors[0].message.contains("4 MiB"), "{name}: {}", errors[0].message);
     }
 }
+
+// ---------- Toolchains ----------
+
+/// CI must compile learners' code with what production does: the workspace
+/// it tests against is prepared with the pinned toolchains.
+#[test]
+fn the_workspace_was_prepared_with_the_pinned_toolchains() {
+    let pinned = |name: &str| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("toolchain").join(name);
+        std::fs::read_to_string(path).unwrap().trim().to_string()
+    };
+    let Ok(env) = std::fs::read_to_string(dir().join("toolchains.env")) else {
+        assert!(std::env::var_os("BUILDER_REQUIRED").is_none(), "no prepared workspace in {}", dir().display());
+        return eprintln!("skipping: no prepared workspace");
+    };
+    let value = |key: &str| env.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).unwrap_or("").to_string();
+    let (rustc, go) = (value("RUST_VERSION"), value("GO_VERSION"));
+    let matches =
+        rustc.starts_with(&format!("rustc {} ", pinned("rust-version"))) && go == format!("go{}", pinned("go-version"));
+    if std::env::var_os("BUILDER_REQUIRED").is_some() {
+        assert!(matches, "prepared with `{rustc}` and `{go}`, not the pinned toolchains (crates/builder/toolchain)");
+    } else if !matches {
+        eprintln!("note: prepared with `{rustc}` and `{go}`, not the pinned toolchains");
+    }
+}

@@ -63,8 +63,13 @@ time (or when a lockfile changes), offline after that (`cargo --offline
 --locked`, GOPROXY=off, -mod=readonly). Warnings never fail a block:
 RUSTFLAGS and similar are cleared for the run.
 
-Without cargo or go on PATH that language is not compiled (a notice says
-so), unless `--require` is given (CI). Arguments: lesson files or directories
+Toolchains: lesson code is compiled with what learners' code is compiled
+with in production, the Rust and Go pinned in crates/builder/toolchain/
+(rust-version, go-version). Rust is the pinned toolchain when rustup has it
+installed (its cargo, called directly), else the cargo on PATH; Go is the go
+on PATH. Another version gets a notice (results may differ from
+production), and without cargo or go that language is not compiled (a notice
+says so); with `--require` (CI) both are errors. Arguments: lesson files or directories
 to check a subset (default: every lesson in the language tracks).
 
 Usage: python3 scripts/check_code_blocks.py [--require] [-v] [--cache-dir DIR] [--repo DIR] [LESSON ...]
@@ -117,6 +122,8 @@ FETCH_TIMEOUT = 900
 COMPILE_TIMEOUT = 1800
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# The pinned learner-facing toolchains (see the module docstring).
+PINNED = ROOT / "crates" / "builder" / "toolchain"
 FRONT = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
 OPEN = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
 # As the content loader finds special blocks (crates/core/src/content/blocks.rs):
@@ -499,20 +506,62 @@ def toml_key(k: str) -> str:
     return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k)
 
 
+def pinned(name: str) -> str:
+    """A pinned version: crates/builder/toolchain/rust-version or go-version."""
+    return (PINNED / name).read_text().strip()
+
+
+def rust_bin(version: str) -> pathlib.Path | None:
+    """The directory of the cargo to compile with: the pinned toolchain's when
+    rustup has it (never installing it), else the one of the cargo on PATH."""
+    if rustup := shutil.which("rustup"):
+        r = subprocess.run([rustup, "which", "--toolchain", version, "cargo"], capture_output=True, text=True,
+                           env=dict(os.environ, RUSTUP_AUTO_INSTALL="0"), check=False)
+        if r.returncode == 0 and r.stdout.strip():
+            return pathlib.Path(r.stdout.strip()).parent
+    cargo = shutil.which("cargo")
+    return pathlib.Path(cargo).parent if cargo else None
+
+
+def first_line(cmd: list[str], env: dict) -> str | None:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60, check=False)
+    except OSError:
+        return None
+    return r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else None
+
+
 class Rust:
     lang = "rust"
     tool = "cargo"
+    pin = "rust-version"
 
-    def __init__(self, cache: pathlib.Path, examples_root: pathlib.Path) -> None:
+    def __init__(self, cache: pathlib.Path, examples_root: pathlib.Path, bin_dir: pathlib.Path | None) -> None:
         self.dir = cache / "rust"
         self.manifest = examples_root / "rust" / "Cargo.toml"
+        self.bin = bin_dir
         env = {k: v for k, v in os.environ.items()}
         for k in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC_WRAPPER",
                   "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL"):
             env.pop(k, None)
         env.update(CARGO_HOME=str(cache / "cargo-home"), CARGO_TARGET_DIR=str(self.dir / "target"),
                    CARGO_TERM_COLOR="never")
+        if bin_dir is not None:
+            # The toolchain's own rustc, whatever PATH or a rustup override says.
+            env.update(PATH=f"{bin_dir}{os.pathsep}{env.get('PATH', '')}", RUSTC=str(bin_dir / "rustc"))
         self.env = env
+
+    def available(self) -> bool:
+        return self.bin is not None and (self.bin / "cargo").exists()
+
+    def version(self) -> str | None:
+        """`1.98.1` from `rustc -V`."""
+        line = first_line([str(self.bin / "rustc"), "-V"], self.env) if self.bin else None
+        return line.split()[1] if line and len(line.split()) > 1 else None
+
+    @property
+    def cargo(self) -> str:
+        return str(self.bin / "cargo") if self.bin else "cargo"
 
     def project(self, units: list[Unit]) -> None:
         spec = tomllib.loads(self.manifest.read_text())
@@ -543,7 +592,7 @@ class Rust:
         write_if_changed(self.dir / "lib.rs", "")
 
     def fetch(self) -> str | None:
-        base = ["cargo", "fetch", "--locked", "--manifest-path", str(self.dir / "Cargo.toml")]
+        base = [self.cargo, "fetch", "--locked", "--manifest-path", str(self.dir / "Cargo.toml")]
         if run(base + ["--offline"], self.dir, self.env, FETCH_TIMEOUT).returncode == 0:
             return None
         r = run(base, self.dir, self.env, FETCH_TIMEOUT)
@@ -556,7 +605,7 @@ class Rust:
         self.project(units)
         if err := self.fetch():
             return err
-        cmd = ["cargo", "check", "--examples", "--keep-going", "--message-format=json", "--offline", "--locked",
+        cmd = [self.cargo, "check", "--examples", "--keep-going", "--message-format=json", "--offline", "--locked",
                "--manifest-path", str(self.dir / "Cargo.toml")]
         r = run(cmd, self.dir, self.env, COMPILE_TIMEOUT)
         built: set[str] = set()
@@ -614,6 +663,7 @@ class Rust:
 class Go:
     lang = "go"
     tool = "go"
+    pin = "go-version"
 
     def __init__(self, cache: pathlib.Path, examples_root: pathlib.Path) -> None:
         self.dir = cache / "go" / "module"
@@ -624,6 +674,17 @@ class Go:
                    CGO_ENABLED="0", GO111MODULE="on")
         self.env = env
         self.offline = dict(env, GOPROXY="off")
+
+    def available(self) -> bool:
+        return shutil.which("go") is not None
+
+    def version(self) -> str | None:
+        """`1.27.5`: the version of GOROOT's go, whose compiler builds the
+        blocks (a GOROOT in the environment can point away from PATH's go)."""
+        goroot = first_line(["go", "env", "GOROOT"], self.env)
+        go = str(pathlib.Path(goroot) / "bin" / "go") if goroot else "go"
+        line = first_line([go, "env", "GOVERSION"], self.env)
+        return line.removeprefix("go") if line else None
 
     def project(self, units: list[Unit]) -> None:
         write_if_changed(self.dir / "go.mod", (self.manifest / "go.mod").read_text())
@@ -737,7 +798,10 @@ def first_lines(text: str, n: int = MESSAGE_LINES) -> list[str]:
 
 
 def check(content: pathlib.Path, examples_root: pathlib.Path, cache: pathlib.Path, only: list[pathlib.Path],
-          require: bool, repo_root: pathlib.Path = ROOT) -> Report:
+          require: bool, repo_root: pathlib.Path = ROOT, require_pinned: bool | None = None) -> Report:
+    """`require`: a missing compiler is an error, not a notice; so is one that
+    is not the pinned version, unless `require_pinned` says otherwise."""
+    require_pinned = require if require_pinned is None else require_pinned
     lessons, errors = discover(content, only)
     notices: list[str] = []
     stats = {"lessons": len(lessons), "blocks": 0, "compiled": 0, "excerpts": 0, "fails": 0, "fragments": 0,
@@ -796,7 +860,7 @@ def check(content: pathlib.Path, examples_root: pathlib.Path, cache: pathlib.Pat
     if not only:
         orphans(content, examples_root, lessons, errors)
 
-    compilers = {"rust": Rust(cache, examples_root), "go": Go(cache, examples_root)}
+    compilers = {"rust": Rust(cache, examples_root, rust_bin(pinned(Rust.pin))), "go": Go(cache, examples_root)}
     batches: dict[str, list[Unit]] = {}
     for t in tasks:
         batches.setdefault(t.unit.lang, []).append(t.unit)
@@ -804,7 +868,7 @@ def check(content: pathlib.Path, examples_root: pathlib.Path, cache: pathlib.Pat
         futures = {}
         for lang, units in batches.items():
             c = compilers[lang]
-            if shutil.which(c.tool) is None:
+            if not c.available():
                 for u in units:
                     u.status = "skipped"
                 if require:
@@ -812,6 +876,16 @@ def check(content: pathlib.Path, examples_root: pathlib.Path, cache: pathlib.Pat
                 else:
                     notices.append(f"notice: {c.tool} not on PATH: {len(units)} {lang} block(s) and file(s) not compiled")
                 continue
+            want, have = pinned(c.pin), c.version()
+            if have != want:
+                what = (f"{lang} is compiled with {have or 'an unknown version'}, not the pinned {want}"
+                        f" (crates/builder/toolchain/{c.pin}) that learners' code is compiled with")
+                if require_pinned:
+                    for u in units:
+                        u.status = "skipped"
+                    errors.append(f"{what} (--require): {len(units)} {lang} block(s) and file(s) not compiled")
+                    continue
+                notices.append(f"notice: {what}: results may differ from production")
             futures[lang] = pool.submit(c.compile, units)
         for lang, f in futures.items():
             if err := f.result():
@@ -933,7 +1007,8 @@ def orphans(content: pathlib.Path, examples_root: pathlib.Path, lessons: list[Le
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("lessons", nargs="*", type=pathlib.Path, help="lesson files or directories (default: all)")
-    ap.add_argument("--require", action="store_true", help="fail, not skip, when cargo or go is missing")
+    ap.add_argument("--require", action="store_true",
+                    help="fail, not skip, when cargo or go is missing or not the pinned version")
     ap.add_argument("--content", type=pathlib.Path, default=ROOT / "content" / "tracks")
     ap.add_argument("--examples", type=pathlib.Path, default=ROOT / "solutions" / "examples")
     ap.add_argument("--cache-dir", type=pathlib.Path,

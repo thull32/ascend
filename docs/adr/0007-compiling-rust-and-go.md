@@ -128,9 +128,16 @@ prepared directory (`BUILDER_DIR`, default `runtimes/builder`). With neither, Ru
 - **Cost.** One more always-on service holding the toolchains. The image is 1.84 GB, almost all of it the
   Rust toolchain and the prepared workspace (about 300 MB). Each graded submission costs a build (tenths
   of a second of a core) and, for Go, about half a second of Winch compilation in the grader.
-- **Pinned toolchains.** Rust 1.98 and Go 1.27 in the image, and the blessed crates' lockfile, are bumped
-  deliberately: lessons quote compiler output, and every reference solution is re-graded in CI (which also
-  checks that each starter still fails).
+- **Pinned toolchains.** The Rust and Go in the image are exactly the versions in
+  `crates/builder/toolchain/rust-version` and `go-version` (the image build fails otherwise), and the
+  blessed crates' lockfile is beside them. CI installs the same versions beside its `stable` Rust and uses
+  them for everything learners see: the builder's workspace (so reference solutions are graded as in
+  production, and each starter is checked to fail), lesson code blocks and the starters' formatting. The
+  repository's own code is built and linted with `stable`. Bumps are deliberate (`docs/RUNBOOK.md`,
+  "Bumping the learner toolchain"): lessons quote compiler output, and clippy gains lints.
+- **Cargo's layout is not relied on.** The workspace records cargo's JSON artifact messages, and the
+  builder takes every library path from them (Cargo 1.100 moved intermediate artifacts to a directory
+  per build unit), so a newer cargo preparing the workspace needs no change here.
 - **Formatting is checked in CI** (`scripts/check_program_exercises.py`): starters, test files and
   solutions are rustfmt and gofmt clean, because the learner reads them.
 

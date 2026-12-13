@@ -110,6 +110,25 @@ per second; slots go above 1 only once each job runs as its own uid (or under `h
 **Saving cost.** `LANGUAGES = false` removes the service and the API's two variables in one apply; Rust
 and Go exercises then say they are not available. Turning it back on needs `BUILDER_TOKEN` set again.
 
+**Bumping the learner toolchain.** Learners' Rust and Go are compiled with the versions in
+`crates/builder/toolchain/rust-version` and `go-version`; the image, CI's checks of everything learners
+see, and `make builder` all read them. To move to a new release:
+
+1. Edit `rust-version` (or `go-version`, and `go-version.sha256` with the checksum from
+   <https://go.dev/dl/> for `go<version>.linux-amd64.tar.gz`). For Rust, install it locally:
+   `rustup toolchain install <version> --profile minimal -c clippy -c rustfmt -t wasm32-wasip1`.
+2. `make builder` (it prepares with the pinned versions and warns if it cannot find them), then re-grade
+   every solution: `cargo run -q -p ascend-api -- --grade-solutions rust/` and `go/`. Expect lint
+   changes: a new clippy lint can fail a reference solution or flag a starter, and a changed message
+   breaks lesson text that quotes it. Fix the solutions, starters and lessons, not the lint list.
+3. `python3 scripts/check_code_blocks.py --require` and `python3 scripts/check_program_exercises.py
+   --require` (lesson code and formatting on the new version), then `make image-builder`: its build
+   fails if the image's `rustc -V` or Go is not the pinned version.
+4. Open a PR. CI repeats all of this with the new versions (its caches are keyed on them); the image
+   job builds the builder and compiles a Rust and a Go exercise through it.
+
+The repository's own code follows `stable` in CI and the Rust of the root `Dockerfile`, independently.
+
 **First deploy** (the change that adds the builder):
 
 1. Merge to main. CI builds both images and compiles a Rust and a Go exercise through the builder.
