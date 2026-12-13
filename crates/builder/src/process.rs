@@ -1,5 +1,6 @@
 //! Running one toolchain step: cleared environment, own process group,
 //! memory limit, capped output, and a deadline that kills the whole group.
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
@@ -16,6 +17,14 @@ use crate::BuildError;
 /// crate near 150 MB; this stops a hostile `const` or macro expansion from
 /// taking the machine's memory before the deadline does.
 const MEMORY_LIMIT: u64 = 2 << 30;
+
+/// Limits that differ per builder (the file size is configurable, so tests
+/// can hit it without writing gigabytes).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// The largest file a toolchain process may write (`RLIMIT_FSIZE`).
+    pub file_size: u64,
+}
 /// Each of stdout and stderr is kept up to this size; the rest is read and dropped.
 const OUTPUT_CAP: usize = 4 << 20;
 
@@ -26,6 +35,8 @@ pub(crate) struct Ran {
     pub stderr: String,
     /// The deadline passed and the process group was killed.
     pub timed_out: bool,
+    /// A process in the step tried to write a file over the size limit.
+    pub file_too_large: bool,
 }
 
 impl Ran {
@@ -54,17 +65,23 @@ pub(crate) fn command(program: &Path, cwd: &Path) -> Command {
 /// Runs `cmd` until it exits or `deadline` passes. At the deadline every
 /// process in the step's group is killed with SIGKILL before the step's
 /// leader is reaped, so the group id cannot have been reused.
-pub(crate) async fn run(mut cmd: Command, deadline: Instant) -> Result<Ran, BuildError> {
+pub(crate) async fn run(mut cmd: Command, deadline: Instant, limits: Limits) -> Result<Ran, BuildError> {
     if Instant::now() >= deadline {
-        return Ok(Ran { status: None, stdout: String::new(), stderr: String::new(), timed_out: true });
+        let (stdout, stderr) = (String::new(), String::new());
+        return Ok(Ran { status: None, stdout, stderr, timed_out: true, file_too_large: false });
     }
     let mut child = cmd.spawn().map_err(|e| BuildError::Internal(format!("starting a toolchain step: {e}")))?;
     let pid = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
     if let Some(pid) = pid {
-        // Set right after the spawn; processes the step starts later inherit it.
-        let limit = Rlimit { current: Some(MEMORY_LIMIT), maximum: Some(MEMORY_LIMIT) };
-        if let Err(e) = prlimit(Some(pid), Resource::Data, limit) {
-            tracing::debug!(error = %e, "could not limit a toolchain step's memory (it may have exited)");
+        // Set right after the spawn; processes the step starts later inherit
+        // them. No core files: they would land in the job directory.
+        for (resource, value) in
+            [(Resource::Data, MEMORY_LIMIT), (Resource::Fsize, limits.file_size), (Resource::Core, 0)]
+        {
+            let limit = Rlimit { current: Some(value), maximum: Some(value) };
+            if let Err(e) = prlimit(Some(pid), resource, limit) {
+                tracing::debug!(error = %e, ?resource, "could not limit a toolchain step (it may have exited)");
+            }
         }
     }
     let stdout = tokio::spawn(read_capped(child.stdout.take()));
@@ -87,7 +104,19 @@ pub(crate) async fn run(mut cmd: Command, deadline: Instant) -> Result<Ran, Buil
     let grace = Duration::from_secs(2);
     let stdout = tokio::time::timeout(grace, stdout).await.ok().and_then(Result::ok).unwrap_or_default();
     let stderr = tokio::time::timeout(grace, stderr).await.ok().and_then(Result::ok).unwrap_or_default();
-    Ok(Ran { status, stdout, stderr, timed_out })
+    let file_too_large = status.is_some_and(|s| s.signal() == Some(Signal::XFSZ.as_raw()))
+        || hit_file_size_limit(&stdout)
+        || hit_file_size_limit(&stderr);
+    Ok(Ran { status, stdout, stderr, timed_out, file_too_large })
+}
+
+/// Whether a step's output reports the file size limit. A process the
+/// signal kills shows only in its parent's message (rustc: "linking with
+/// `rust-lld` failed: signal: 25 (SIGXFSZ)"); the Go tools ignore the signal
+/// and see `EFBIG` ("file too large") instead. The Go linker drops that error
+/// on its output file, so callers also check the size of what was written.
+fn hit_file_size_limit(output: &str) -> bool {
+    output.contains("SIGXFSZ") || output.to_ascii_lowercase().contains("file too large")
 }
 
 /// Reads a pipe to its end, keeping the first [`OUTPUT_CAP`] bytes.

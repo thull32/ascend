@@ -6,6 +6,7 @@ use std::time::Instant;
 use tokio::sync::Semaphore;
 
 use crate::diagnostics::{cap, general};
+use crate::process::Limits;
 use crate::workspace::Workspace;
 use crate::{
     BuildError, BuildOutput, BuildRequest, Diagnostic, DiagnosticFile, Language, MAX_FILE_BYTES, Options, Severity, go,
@@ -36,10 +37,11 @@ pub(crate) struct Built {
 /// the job ends however it ends.
 pub(crate) struct JobDir {
     path: PathBuf,
+    limits: Limits,
 }
 
 impl JobDir {
-    fn create(jobs: &Path) -> Result<Self, BuildError> {
+    fn create(jobs: &Path, limits: Limits) -> Result<Self, BuildError> {
         use std::os::unix::fs::DirBuilderExt;
         // 122 random bits from the OS generator.
         let path = jobs.join(uuid::Uuid::new_v4().simple().to_string());
@@ -47,7 +49,7 @@ impl JobDir {
             .mode(0o700)
             .create(&path)
             .map_err(|e| BuildError::Internal(format!("creating a job directory: {e}")))?;
-        let dir = Self { path };
+        let dir = Self { path, limits };
         for sub in ["home", "tmp"] {
             dir.mkdir(sub)?;
         }
@@ -56,6 +58,11 @@ impl JobDir {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The limits for this job's toolchain processes.
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     pub fn mkdir(&self, sub: &str) -> Result<PathBuf, BuildError> {
@@ -128,11 +135,25 @@ impl Builder {
     }
 }
 
+/// The error for a build that tried to write a file over the size limit.
+pub(crate) fn file_too_large(limits: Limits) -> Diagnostic {
+    let message = format!(
+        "The build tried to write a file larger than {} MiB and was stopped. A very large constant, static or array can do this.",
+        limits.file_size.div_ceil(1 << 20)
+    );
+    general(Severity::Error, DiagnosticFile::Source, "too_large", message, String::new())
+}
+
 /// The linked test binary, or an error diagnostic when it is over
-/// [`MAX_WASM_BYTES`](crate::MAX_WASM_BYTES).
-pub(crate) fn read_wasm(path: &Path) -> Result<Result<Vec<u8>, Diagnostic>, BuildError> {
+/// [`MAX_WASM_BYTES`](crate::MAX_WASM_BYTES) or reached the file size limit
+/// (the Go linker ignores the write error and leaves a truncated file).
+pub(crate) fn read_wasm(job: &JobDir, name: &str) -> Result<Result<Vec<u8>, Diagnostic>, BuildError> {
+    let path = job.path().join(name);
     let size =
-        std::fs::metadata(path).map_err(|e| BuildError::Internal(format!("reading the test binary: {e}")))?.len();
+        std::fs::metadata(&path).map_err(|e| BuildError::Internal(format!("reading the test binary: {e}")))?.len();
+    if size >= job.limits().file_size {
+        return Ok(Err(file_too_large(job.limits())));
+    }
     if size > crate::MAX_WASM_BYTES as u64 {
         let message = format!(
             "The test binary is {} MiB; the limit is {} MiB. Use fewer or smaller dependencies.",
@@ -141,7 +162,7 @@ pub(crate) fn read_wasm(path: &Path) -> Result<Result<Vec<u8>, Diagnostic>, Buil
         );
         return Ok(Err(general(Severity::Error, DiagnosticFile::Source, "too_large", message, String::new())));
     }
-    std::fs::read(path).map(Ok).map_err(|e| BuildError::Internal(format!("reading the test binary: {e}")))
+    std::fs::read(&path).map(Ok).map_err(|e| BuildError::Internal(format!("reading the test binary: {e}")))
 }
 
 /// A file over the size limit, as an error diagnostic on that file.
@@ -166,7 +187,7 @@ fn oversized(req: &BuildRequest) -> Option<Diagnostic> {
 
 async fn run_job(inner: &Inner, req: &BuildRequest) -> Result<BuildOutput, BuildError> {
     let timeout = inner.options.build_timeout;
-    let job = JobDir::create(&inner.workspace.jobs)?;
+    let job = JobDir::create(&inner.workspace.jobs, Limits { file_size: inner.options.file_size_limit })?;
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + timeout;
     let built = match req.language {

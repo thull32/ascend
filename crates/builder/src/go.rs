@@ -10,7 +10,7 @@ use serde::Deserialize;
 use tokio::process::Command;
 use tokio::time::Instant;
 
-use crate::builder::{Built, JobDir, read_wasm};
+use crate::builder::{Built, JobDir, file_too_large, read_wasm};
 use crate::diagnostics::{Scrubber, first_line, general};
 use crate::process::{Ran, command, run};
 use crate::workspace::{GoToolchain, Workspace};
@@ -77,13 +77,17 @@ pub(crate) async fn build(
         cmd.arg(".");
         cmd
     });
-    let (ran, vet, staticcheck) = tokio::join!(run(test, deadline), run(vet, deadline), async {
-        match staticcheck {
-            Some(cmd) => Some(run(cmd, deadline).await),
-            None => None,
-        }
-    });
-    let ran = ran?;
+    let (ran, vet, staticcheck) =
+        tokio::join!(run(test, deadline, job.limits()), run(vet, deadline, job.limits()), async {
+            match staticcheck {
+                Some(cmd) => Some(run(cmd, deadline, job.limits()).await),
+                None => None,
+            }
+        });
+    let (ran, vet, staticcheck) = (ran?, vet?, staticcheck.transpose()?);
+    if [Some(&ran), Some(&vet), staticcheck.as_ref()].into_iter().flatten().any(|r| r.file_too_large) {
+        return Ok(Built { diagnostics: vec![file_too_large(job.limits())], wasm: None, timed_out: false });
+    }
     if ran.timed_out {
         return Ok(Built { diagnostics: vec![], wasm: None, timed_out: true });
     }
@@ -98,8 +102,6 @@ pub(crate) async fn build(
         return Ok(Built { diagnostics, wasm: None, timed_out: false });
     }
 
-    let vet = vet?;
-    let staticcheck = staticcheck.transpose()?;
     let mut diagnostics = Vec::new();
     let mut timed_out = vet.timed_out;
     diagnostics
@@ -111,7 +113,7 @@ pub(crate) async fn build(
     if timed_out {
         return Ok(Built { diagnostics, wasm: None, timed_out: true });
     }
-    let wasm = match read_wasm(&job.path().join(BINARY))? {
+    let wasm = match read_wasm(job, BINARY)? {
         Ok(wasm) => Some(wasm),
         Err(too_large) => {
             diagnostics.push(too_large);
