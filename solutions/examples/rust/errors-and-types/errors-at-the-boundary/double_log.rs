@@ -1,3 +1,4 @@
+// aux: the log lines one 500 produces under a TraceLayer like app.rs, shown as a transcript
 //! How many ERROR lines one 500 produces under a TraceLayer configured like
 //! this app's `crates/api/src/app.rs`, when `into_response` also logs.
 use axum::Router;

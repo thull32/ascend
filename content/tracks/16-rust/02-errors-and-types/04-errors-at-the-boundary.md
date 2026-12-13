@@ -1079,7 +1079,7 @@ time_limit_ms: 3000
 
     ```rust
     async fn create(Json(input): Json<NewOrder>) -> Result<Json<Order>, ApiError> {
-        let order = service.create(input).map_err(ApiError::from)?;
+        let order = orders::create(input)?;
         Ok(Json(order))
     }
     ```
@@ -1125,16 +1125,19 @@ time_limit_ms: 3000
 
     ```rust
     // A
-    async fn get_book(Path(id): Path<u64>) -> Response {
-        match lib().book(id) {
+    async fn get_book_a(Path(id): Path<u64>) -> Response {
+        match library().book(id) {
             Ok(b) => Json(b).into_response(),
             Err(LibraryError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
-            Err(e) => { tracing::error!("{e}"); StatusCode::INTERNAL_SERVER_ERROR.into_response() }
+            Err(e) => {
+                tracing::error!("{e}");
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
         }
     }
     // B
-    async fn get_book(Path(id): Path<u64>) -> Result<Json<Book>, ApiError> {
-        Ok(Json(lib().book(id)?))
+    async fn get_book_b(Path(id): Path<u64>) -> Result<Json<Book>, ApiError> {
+        Ok(Json(library().book(id)?))
     }
     ```
   options: ["A, because each status is visible where the handler can be read", "B, as long as `ApiError` maps every variant in one `IntoResponse` impl", "A, because B cannot log the cause of a 500 without a second handler", "B, but only if `ApiError` also implements `Serialize` for its body"]
