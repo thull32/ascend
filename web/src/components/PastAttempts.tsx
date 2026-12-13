@@ -6,13 +6,12 @@ import { ChevronDown, History } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { LANG_LABEL } from "../lib/languages";
 import type { Submission } from "../lib/types";
 import { cn, timeAgo } from "../lib/utils";
 import { Button, ErrorBox, Spinner } from "./ui";
 
 export const pastAttemptsKey = (userId: string | undefined, targetSlug: string) => ["submissions", userId, targetSlug] as const;
-
-const LANG_LABEL: Record<string, string> = { python: "Python", javascript: "JavaScript", typescript: "TypeScript" };
 
 interface Props {
   targetSlug: string;
