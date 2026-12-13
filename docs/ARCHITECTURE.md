@@ -64,15 +64,38 @@ docs             this file and architecture decision records
 
 ## Data
 
-Twelve tables in seven append-only migrations: `users`, `sessions`, `lesson_progress`, `module_preferences`,
-`quiz_attempts`, `submissions`, `activity_days`, `conversations`/`messages`, `ai_usage`, `comments`,
-`interviews`. Everything a user owns cascades on account deletion, except comments: they keep their text
-with a null author so replies keep their context. Progress and preferences use composite primary keys
+Twenty-eight tables in twenty-one append-only migrations (`migration/src`):
+
+| Area | Tables |
+|---|---|
+| Identity and security | `users`, `sessions`, `login_devices`, `email_tokens`, `rate_limits` (unlogged), `invites`, `invite_redemptions` |
+| Learning | `lesson_progress`, `module_preferences`, `quiz_attempts`, `submissions`, `activity_days`, `review_items`, `track_enrolments` |
+| Daily goal | `study_days`, `badges` |
+| Audio | `audio_feeds`, `audio_listens`, `audio_reviews` |
+| AI | `conversations`, `messages`, `ai_usage`, `interviews` |
+| Community and admin | `comments`, `content_reports`, `admin_audit`, `admin_digest_weeks`, `admin_preferences` |
+
+Everything a user owns cascades on account deletion, except comments, problem reports and admin audit
+entries: they keep a null author, so replies keep their context and records stay whole. Progress and preferences use composite primary keys
 and single-statement upserts (`INSERT … ON CONFLICT DO UPDATE`), so there is no read-modify-write race.
 Invariants live in the schema where they can: a partial unique index allows one active interview per
 learner, and `activity_days` has one row per learner per day, which is what streaks are computed from. A
 day is the learner's own calendar day in the IANA zone on their account (`users.timezone`, set from the
 browser and validated against `pg_timezone_names`); Postgres does the conversion.
+
+The daily goal (`crates/core/src/services/daily.rs`, `GET /api/daily`) sits on top of these. A learner
+sets a goal in minutes of active study (`users.daily_minutes`). While a lesson, problem or review page is
+open, visible and in use, the browser posts a beat once a minute (`web/src/lib/useStudyBeat.ts`); the server
+counts at most one minute per 50 seconds into `study_days`, one row per learner per local day, and marks
+the day's goal met there. The streak is unchanged in kind: it counts `activity_days` (a completed step), so
+time on a page fills the goal but never the streak, and one missed day a week is forgiven
+(`services/activity.rs`). Today's plan offers a short text review (up to eight questions on the same Leitner
+schedule as the audio review, `review_items`; at most five new questions a day and two from one lesson,
+counted in `study_days.introduced`), one coding problem and the next lesson. Badges are awarded
+when the overview is read and stored in `badges`. An opt-in reminder email goes out from the hourly
+maintenance loop at the learner's chosen local hour (`users.reminder_hour`) to verified addresses whose
+goal is still open; `users.reminded_on` is claimed before sending so replicas never send twice.
+`study_days` expires with `activity_days` after 400 days.
 
 Content is **not** in the database. Rows reference content by stable slug (`track/module/lesson`), so
 lessons can be edited and redeployed without a migration, and progress survives re-ordering.
@@ -244,8 +267,8 @@ with a JSON fence (` ```viz {"type": "graph", "algorithm": "dijkstra", …} `).
 - **Shutdown** drains in-flight requests on SIGTERM (25 s), then background work (30 s), inside Railway's
   60 s drain window; tested in `crates/api/tests/shutdown.rs`.
 - **Maintenance**, hourly on every replica: sweep expired sessions and email links, prune rate-limit state,
-  and run the retention round (`crates/core/src/services/retention.rs`), which one replica at a time takes
-  through an advisory lock.
+  send the weekly admin digest and the daily reminder emails when due, and run the retention round
+  (`crates/core/src/services/retention.rs`), which one replica at a time takes through an advisory lock.
 
 ## Deployment
 

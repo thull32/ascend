@@ -1,17 +1,22 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { deviceTimeZone, useAuth } from "../lib/auth";
 import { api } from "../lib/api";
+import { useFeatures } from "../lib/queries";
 import { Button, Card, ErrorBox, PageTitle } from "../components/ui";
 import { Field } from "./Login";
 
 export default function Profile() {
   const { user, update, logout } = useAuth();
+  const qc = useQueryClient();
   const [name, setName] = useState(user?.display_name ?? "");
   const [company, setCompany] = useState(user?.target_company ?? "");
   const [level, setLevel] = useState(user?.target_level ?? "");
   const [hours, setHours] = useState(String(user?.weekly_hours ?? 8));
   const [language, setLanguage] = useState(user?.preferred_language ?? "python");
   const [timezone, setTimezone] = useState(user?.timezone ?? deviceTimeZone() ?? "UTC");
+  const [dailyMinutes, setDailyMinutes] = useState(user?.daily_minutes ?? 15);
+  const [reminderHour, setReminderHour] = useState<number | null>(user?.reminder_hour ?? null);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
   if (!user) return null;
@@ -26,7 +31,9 @@ export default function Profile() {
             setError(null);
             setSaved(false);
             try {
-              await update({ display_name: name, target_company: company, target_level: level, weekly_hours: Number(hours), preferred_language: language as "python", timezone });
+              await update({ display_name: name, target_company: company, target_level: level, weekly_hours: Number(hours), preferred_language: language as "python", timezone, daily_minutes: dailyMinutes, reminder_hour: reminderHour });
+              // The goal (and the time zone, which decides "today") shape the daily overview.
+              void qc.invalidateQueries({ queryKey: ["daily"] });
               setSaved(true);
             } catch (err) {
               setError(err);
@@ -46,6 +53,8 @@ export default function Profile() {
             </select>
           </label>
           <TimeZoneField value={timezone} onChange={setTimezone} />
+          <DailyGoalField value={dailyMinutes} onChange={setDailyMinutes} />
+          <ReminderField value={reminderHour} onChange={setReminderHour} emailVerified={user.email_verified} />
           {error ? <ErrorBox error={error} /> : null}
           {saved && <p className="text-sm text-success">Saved.</p>}
           <Button type="submit">Save</Button>
@@ -98,6 +107,79 @@ function TimeZoneField({ value, onChange }: { value: string; onChange: (tz: stri
           </>
         ) : null}
       </span>
+    </label>
+  );
+}
+
+const GOALS = [5, 10, 15, 20, 30, 45, 60];
+
+/** Minutes of active study a day: time on a lesson, problem or review page
+ *  while you are using it. */
+function DailyGoalField({ value, onChange }: { value: number; onChange: (m: number) => void }) {
+  const options = GOALS.includes(value) ? GOALS : [...GOALS, value].sort((a, b) => a - b);
+  return (
+    <label className="block text-sm">
+      <span className="mb-1 block font-medium">Daily goal</span>
+      <select value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full rounded-lg border border-line bg-bg px-3 py-2">
+        {options.map((m) => (
+          <option key={m} value={m}>
+            {m} minutes a day
+          </option>
+        ))}
+      </select>
+      <span className="mt-1 block text-xs text-muted">Counts minutes you spend working in lessons, problems and the review. Your streak still counts any day with a finished step.</span>
+    </label>
+  );
+}
+
+const pad = (h: number) => `${String(h).padStart(2, "0")}:00`;
+
+/** An email at the chosen local hour, only while the day's goal is open.
+ *  The control stays visible when the email cannot arrive, with the reason. */
+function ReminderField({ value, onChange, emailVerified }: { value: number | null; onChange: (h: number | null) => void; emailVerified: boolean }) {
+  const features = useFeatures();
+  const noEmail = features.data ? !features.data.email : false;
+  const [note, setNote] = useState<string | null>(null);
+  return (
+    <label className="block text-sm">
+      <span className="mb-1 block font-medium">Daily reminder</span>
+      <select
+        value={value === null ? "off" : String(value)}
+        onChange={(e) => onChange(e.target.value === "off" ? null : Number(e.target.value))}
+        className="w-full rounded-lg border border-line bg-bg px-3 py-2"
+      >
+        <option value="off">Off</option>
+        {Array.from({ length: 24 }, (_, h) => (
+          <option key={h} value={h}>
+            {pad(h)}
+          </option>
+        ))}
+      </select>
+      <span className="mt-1 block text-xs text-muted">
+        An email at this hour in your time zone, sent only if that day's goal is still open.
+      </span>
+      {noEmail ? (
+        <span className="mt-1 block text-xs text-warn">This site has no email service set up, so reminders are not sent.</span>
+      ) : !emailVerified ? (
+        <span className="mt-1 block text-xs text-warn">
+          Reminders go only to a confirmed address, and yours is not confirmed yet. Follow the link in the confirmation email.{" "}
+          <button
+            type="button"
+            className="underline"
+            onClick={async () => {
+              try {
+                await api.post("/auth/email/resend");
+                setNote("Sent. Check your inbox.");
+              } catch (e) {
+                setNote(e instanceof Error ? e.message : "Could not send the link.");
+              }
+            }}
+          >
+            Send the link again
+          </button>
+          {note ? <span className="text-muted"> {note}</span> : null}
+        </span>
+      ) : null}
     </label>
   );
 }
