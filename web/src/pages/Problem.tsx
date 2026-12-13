@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useProblem, useProgress } from "../lib/queries";
+import { useStudyBeat } from "../lib/useStudyBeat";
 import { Badge, Button, Crumbs, Spinner } from "../components/ui";
 import { Markdown } from "../components/Markdown";
 import { CodeRunner } from "../components/Exercise";
@@ -22,6 +23,7 @@ export default function ProblemPage() {
   const dock = useCoachDock();
   const [solution, setSolution] = useState<string | null>(null);
   const [tab, setTab] = useState<"problem" | "solution">("problem");
+  useStudyBeat();
   if (q.isLoading) return <Spinner className="mt-20" />;
   if (!q.data) return <NotFound />;
   const p = q.data;

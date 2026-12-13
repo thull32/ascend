@@ -6,6 +6,7 @@ pub mod auth;
 pub mod coach;
 pub mod comments;
 pub mod curriculum;
+pub mod daily;
 pub mod health;
 pub mod interviews;
 pub mod problems;

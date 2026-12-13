@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { useAuth } from "../lib/auth";
 import { useLesson, useProgress, useSetLessonStatus } from "../lib/queries";
+import { useStudyBeat } from "../lib/useStudyBeat";
 import { formatDuration, useAudio } from "../lib/audio";
 import { Badge, Button, Crumbs, Spinner } from "../components/ui";
 import { Markdown } from "../components/Markdown";
@@ -22,6 +23,7 @@ export default function LessonPage() {
   const dock = useCoachDock();
   const audio = useAudio();
   const [tocOpen, setTocOpen] = useState(false);
+  useStudyBeat();
 
   // Mark "in progress" on first open; scroll to top on navigation.
   useEffect(() => {

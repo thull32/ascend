@@ -5,6 +5,7 @@ pub mod activity;
 pub mod admin;
 pub mod audio;
 pub mod comments;
+pub mod daily;
 pub mod digest;
 pub mod funnel;
 pub mod grading;

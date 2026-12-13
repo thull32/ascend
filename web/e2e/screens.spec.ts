@@ -39,6 +39,7 @@ test("signed-in pages", async ({ page }, info) => {
   await register(page);
   for (const [name, url] of [
     ["dashboard", "/dashboard"],
+    ["review", "/review"],
     ["roadmap-signed-in", "/roadmap"],
     ["interviews", "/interviews"],
     ["coach", "/coach"],

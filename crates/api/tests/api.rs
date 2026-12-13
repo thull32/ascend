@@ -2251,3 +2251,313 @@ async fn replicas_share_the_security_limits() {
     let secs: u64 = r.headers["retry-after"].to_str().unwrap().parse().unwrap();
     assert!((1..=60).contains(&secs), "retry-after {secs}");
 }
+
+async fn exec(app: &TestApp, sql: &str, id: uuid::Uuid) {
+    app.db
+        .execute_raw(Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, [id.into()]))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_daily_plan_offers_review_questions_a_problem_and_a_lesson() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(plan.status, StatusCode::OK, "{:?}", plan.body);
+    assert_eq!(plan.body["goal_minutes"], 15);
+    assert_eq!(plan.body["minutes"], 0);
+    assert_eq!(plan.body["review"], json!({"done": 0, "remaining": 0}), "nothing studied, nothing to review");
+    assert_eq!(plan.body["lesson"]["slug"], "basics/intro/hello");
+    assert_eq!(plan.body["code"]["slug"], "add-two");
+    assert_eq!(plan.body["code"]["attempted"], false);
+    assert_eq!(plan.body["streak"]["days"], 0);
+    assert!(plan.body["badges"].as_array().unwrap().iter().all(|b| b["earned_at"].is_null()));
+
+    // A finished lesson puts its quiz questions into the review.
+    let done = app
+        .call(
+            "PUT",
+            "/api/progress/lessons/basics/intro/hello",
+            Some(json!({"status": "completed"})),
+            Some(&cookie),
+            true,
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::OK);
+    let review = app.call("GET", "/api/daily/review", None, Some(&cookie), false).await;
+    let questions = review.body["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0]["id"], "basics/intro/hello#1");
+    assert_eq!(questions[0]["new"], true);
+    assert!(questions[0].get("answer").is_none(), "answers are not served before grading");
+
+    let today: chrono::NaiveDate = plan.body["day"].as_str().unwrap().parse().unwrap();
+    let answer = |question: &'static str, chosen: usize| {
+        app.call(
+            "POST",
+            "/api/daily/review/answer",
+            Some(json!({"question": question, "chosen": chosen})),
+            Some(&cookie),
+            true,
+        )
+    };
+    let right = answer("basics/intro/hello#1", 1).await;
+    assert_eq!(right.status, StatusCode::OK, "{:?}", right.body);
+    assert_eq!(right.body["correct"], true);
+    assert_eq!(right.body["due"], (today + chrono::Days::new(2)).to_string(), "a new question starts in box 2");
+    let wrong = answer("basics/intro/hello#2", 0).await;
+    assert_eq!(wrong.body["correct"], false);
+    assert_eq!(wrong.body["answer"], 1);
+    assert_eq!(wrong.body["due"], (today + chrono::Days::new(1)).to_string(), "a miss comes back tomorrow");
+    assert_eq!(answer("basics/intro/hello#1", 1).await.status, StatusCode::UNPROCESSABLE_ENTITY, "not due again today");
+    assert_eq!(answer("basics/intro/hello#9", 0).await.status, StatusCode::NOT_FOUND);
+
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(plan.body["review"], json!({"done": 2, "remaining": 0}));
+    assert_eq!(plan.body["streak"]["days"], 1);
+    assert_eq!(plan.body["lesson"], Value::Null, "the only lesson is finished");
+    let badge =
+        |body: &Value, id: &str| body["badges"].as_array().unwrap().iter().find(|b| b["id"] == id).cloned().unwrap();
+    assert_eq!(badge(&plan.body, "lessons-1")["new"], true);
+    assert!(badge(&plan.body, "streak-3")["earned_at"].is_null());
+    let day = &plan.body["calendar"][0];
+    assert_eq!((&day["day"], &day["active"], &day["goal_met"]), (&plan.body["day"], &json!(true), &json!(false)));
+    let again = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(badge(&again.body, "lessons-1")["new"], false, "a badge is new once");
+    assert!(badge(&again.body, "lessons-1")["earned_at"].is_string());
+
+    // The missed question is tomorrow's review.
+    let id = user_id(&app, &cookie).await;
+    exec(&app, "UPDATE review_items SET due = due - 1 WHERE user_id = $1", id).await;
+    exec(&app, "UPDATE study_days SET reviewed = 0 WHERE user_id = $1", id).await;
+    let review = app.call("GET", "/api/daily/review", None, Some(&cookie), false).await;
+    let questions = review.body["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!((&questions[0]["id"], &questions[0]["new"]), (&json!("basics/intro/hello#2"), &json!(false)));
+
+    // Eight answers a day: the ninth is refused, and nothing is rescheduled.
+    exec(&app, "UPDATE study_days SET reviewed = 8 WHERE user_id = $1", id).await;
+    let ninth = answer("basics/intro/hello#2", 1).await;
+    assert_eq!(ninth.status, StatusCode::UNPROCESSABLE_ENTITY, "{:?}", ninth.body);
+    assert!(ninth.body["message"].as_str().unwrap().contains("today's review is finished"), "{:?}", ninth.body);
+    exec(&app, "UPDATE study_days SET reviewed = 7 WHERE user_id = $1", id).await;
+    assert_eq!(answer("basics/intro/hello#2", 1).await.status, StatusCode::OK, "the eighth still counts");
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(plan.body["review"], json!({"done": 8, "remaining": 0}));
+}
+
+#[tokio::test]
+async fn new_review_questions_are_capped_for_the_whole_day() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    app.call(
+        "PUT",
+        "/api/progress/lessons/basics/intro/hello",
+        Some(json!({"status": "completed"})),
+        Some(&cookie),
+        true,
+    )
+    .await;
+    let answer = |question: &'static str| {
+        app.call(
+            "POST",
+            "/api/daily/review/answer",
+            Some(json!({"question": question, "chosen": 1})),
+            Some(&cookie),
+            true,
+        )
+    };
+    assert_eq!(answer("basics/intro/hello#1").await.status, StatusCode::OK);
+    assert_eq!(answer("basics/intro/hello#2").await.status, StatusCode::OK);
+
+    // As if the lesson had more questions than the two already asked: with
+    // their schedule gone, both are unscheduled again. The lesson has given
+    // its two new questions for today, so the review stays finished.
+    exec(&app, "DELETE FROM review_items WHERE user_id = $1", id).await;
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(plan.body["review"], json!({"done": 2, "remaining": 0}), "two per lesson a day, across reads");
+    let review = app.call("GET", "/api/daily/review", None, Some(&cookie), false).await;
+    assert_eq!(review.body["questions"], json!([]));
+    let refused = answer("basics/intro/hello#1").await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "posting the id directly does not get round it");
+    assert!(
+        refused.body["message"].as_str().unwrap().contains("no more new review questions today"),
+        "{:?}",
+        refused.body
+    );
+
+    // Five new a day from all lessons together.
+    exec(
+        &app,
+        "UPDATE study_days SET introduced = '[\"x#1\", \"x#2\", \"y#1\", \"y#2\", \"z#1\"]' WHERE user_id = $1",
+        id,
+    )
+    .await;
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(plan.body["review"]["remaining"], 0);
+    exec(&app, "UPDATE study_days SET introduced = '[\"x#1\"]' WHERE user_id = $1", id).await;
+    let review = app.call("GET", "/api/daily/review", None, Some(&cookie), false).await;
+    assert_eq!(review.body["questions"].as_array().unwrap().len(), 2, "room again: the cap is what held them back");
+}
+
+#[tokio::test]
+async fn a_new_review_question_answered_twice_at_once_counts_once() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let answer = || {
+        app.call(
+            "POST",
+            "/api/daily/review/answer",
+            Some(json!({"question": "basics/intro/hello#1", "chosen": 1})),
+            Some(&cookie),
+            true,
+        )
+    };
+    let (a, b) = tokio::join!(answer(), answer());
+    let mut statuses = [a.status, b.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY], "{:?} {:?}", a.body, b.body);
+    let refused = if a.status == StatusCode::OK { &b } else { &a };
+    assert!(refused.body["message"].as_str().unwrap().contains("not due yet"), "{:?}", refused.body);
+    let row = app
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT reviewed, introduced FROM study_days WHERE user_id = $1",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<i16>("", "reviewed").unwrap(), 1);
+    assert_eq!(row.try_get::<Value>("", "introduced").unwrap(), json!(["basics/intro/hello#1"]));
+}
+
+#[tokio::test]
+async fn study_minutes_count_once_a_minute_toward_the_daily_goal() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    assert_eq!(app.call("POST", "/api/daily/beat", None, Some(&cookie), false).await.status, StatusCode::FORBIDDEN);
+    let set = app.call("PATCH", "/api/auth/me", Some(json!({"daily_minutes": 5})), Some(&cookie), true).await;
+    assert_eq!(set.body["daily_minutes"], 5);
+
+    let beat = || app.call("POST", "/api/daily/beat", None, Some(&cookie), true);
+    let first = beat().await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    assert_eq!(first.body, json!({"minutes": 1, "goal_minutes": 5, "goal_met": false}));
+    assert_eq!(beat().await.body["minutes"], 1, "a second beat within the minute is not counted");
+
+    exec(&app, "UPDATE study_days SET minutes = 4, last_beat_at = now() - interval '1 minute' WHERE user_id = $1", id)
+        .await;
+    assert_eq!(beat().await.body, json!({"minutes": 5, "goal_minutes": 5, "goal_met": true}));
+
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!((&plan.body["minutes"], &plan.body["goal_met"]), (&json!(5), &json!(true)));
+    assert_eq!(plan.body["streak"]["days"], 0, "time on a page is not a completed step");
+    assert_eq!(plan.body["calendar"][0]["minutes"], 5);
+    let earned: Vec<&str> = plan.body["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["earned_at"].is_string())
+        .map(|b| b["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(earned, ["goal-1"]);
+
+    // Raising the goal later does not take the day back.
+    app.call("PATCH", "/api/auth/me", Some(json!({"daily_minutes": 30})), Some(&cookie), true).await;
+    exec(&app, "UPDATE study_days SET last_beat_at = now() - interval '1 minute' WHERE user_id = $1", id).await;
+    assert_eq!(beat().await.body, json!({"minutes": 6, "goal_minutes": 30, "goal_met": true}));
+
+    // A goal lowered below today's minutes is met at once: reported by the
+    // overview and stored, without waiting for a beat.
+    exec(&app, "UPDATE study_days SET goal_met = false WHERE user_id = $1", id).await;
+    let open = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!((&open.body["goal_met"], &open.body["calendar"][0]["goal_met"]), (&json!(false), &json!(false)));
+    app.call("PATCH", "/api/auth/me", Some(json!({"daily_minutes": 5})), Some(&cookie), true).await;
+    let stored = app
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT goal_met FROM study_days WHERE user_id = $1",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.try_get::<bool>("", "goal_met").unwrap(), "the profile update stores it");
+    exec(&app, "UPDATE study_days SET goal_met = false WHERE user_id = $1", id).await;
+    let met = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(
+        (&met.body["goal_met"], &met.body["calendar"][0]["goal_met"]),
+        (&json!(true), &json!(true)),
+        "the overview reports it even before it is stored"
+    );
+}
+
+#[tokio::test]
+async fn the_daily_goal_and_reminder_hour_are_validated() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, me) = app.register().await;
+    assert_eq!((&me["daily_minutes"], &me["reminder_hour"]), (&json!(15), &Value::Null));
+    let patch = |body: Value| app.call("PATCH", "/api/auth/me", Some(body), Some(&cookie), true);
+    for bad in [json!({"daily_minutes": 4}), json!({"daily_minutes": 241}), json!({"reminder_hour": 24})] {
+        assert_eq!(patch(bad.clone()).await.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    assert_eq!(patch(json!({"reminder_hour": 7})).await.body["reminder_hour"], 7);
+    assert_eq!(patch(json!({"display_name": "Still seven"})).await.body["reminder_hour"], 7, "left out, left alone");
+    assert_eq!(patch(json!({"reminder_hour": null})).await.body["reminder_hour"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_reminder_goes_once_a_day_to_learners_whose_goal_is_open() {
+    let Some(app) = test_app().await else { return };
+    let (open, open_me) = app.register().await;
+    let (met, met_me) = app.register().await;
+    let (unverified, unverified_me) = app.register().await;
+    let (open_id, met_id, unverified_id) =
+        (user_id(&app, &open).await, user_id(&app, &met).await, user_id(&app, &unverified).await);
+    // Everyone asks for a reminder at the current hour (their zone is UTC).
+    for id in [open_id, met_id, unverified_id] {
+        exec(
+            &app,
+            "UPDATE users SET reminder_hour = extract(hour FROM now() AT TIME ZONE 'UTC')::int WHERE id = $1",
+            id,
+        )
+        .await;
+    }
+    for id in [open_id, met_id] {
+        exec(&app, "UPDATE users SET email_verified_at = now() WHERE id = $1", id).await;
+    }
+    exec(
+        &app,
+        "INSERT INTO study_days (user_id, day, minutes, goal_met) VALUES ($1, (now() AT TIME ZONE 'UTC')::date, 15, true)",
+        met_id,
+    )
+    .await;
+
+    let to = |me: &Value| me["email"].as_str().unwrap().to_string();
+    let reminders = |address: String| {
+        app.emails.lock().unwrap().iter().filter(|e| e.to == address && e.subject.contains("study for today")).count()
+    };
+    app.state.daily.send_reminders(&app.state.mailer, "https://ascend.test").await.unwrap();
+    assert_eq!(reminders(to(&open_me)), 1);
+    assert_eq!(reminders(to(&met_me)), 0, "the goal is met");
+    assert_eq!(reminders(to(&unverified_me)), 0, "the address is not confirmed");
+    let sent = app
+        .emails
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e.to == to(&open_me) && e.subject.contains("study for today"))
+        .cloned()
+        .unwrap();
+    assert!(sent.text.contains("https://ascend.test/dashboard") && sent.text.contains("15 minutes"), "{}", sent.text);
+
+    app.state.daily.send_reminders(&app.state.mailer, "https://ascend.test").await.unwrap();
+    assert_eq!(reminders(to(&open_me)), 1, "once a day");
+}
