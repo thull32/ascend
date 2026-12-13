@@ -1,7 +1,9 @@
 //! The HTTP face of the builder (feature `server`): `GET /healthz` and
 //! `POST /build` with `Authorization: Bearer <BUILDER_TOKEN>`. The binary
-//! (`src/main.rs`) serves it; tests drive it directly.
+//! (`src/main.rs`) runs [`serve`]; tests drive it directly.
+use std::future::{Future, IntoFuture};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -10,7 +12,61 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use sha2::{Digest, Sha256};
 
-use crate::{BuildError, BuildRequest, Builder};
+use crate::{BuildError, BuildRequest, Builder, Options};
+
+/// Time after a build's deadline for what follows it: killing the job's
+/// processes and waiting for their output pipes (up to 2 s), removing the
+/// job directory, and sending the reply.
+pub const REPLY_GRACE: Duration = Duration::from_secs(5);
+
+/// How long [`serve`] waits for running builds after the shutdown signal:
+/// the build timeout plus [`REPLY_GRACE`], so a build that started just
+/// before the signal still finishes and is answered. Builds still waiting
+/// for a slot are refused at once (503), since they could not also finish
+/// in this window.
+///
+/// The platform must wait at least this long between SIGTERM and SIGKILL:
+/// on Railway `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` must be at least
+/// `BUILDER_TIMEOUT_SECS + 5`, that is 35 with the default 30 s timeout
+/// (it is set to 40).
+pub fn drain_window(options: &Options) -> Duration {
+    options.build_timeout + REPLY_GRACE
+}
+
+/// Serves `builder` on `listener` until `shutdown` resolves, then drains:
+/// stops accepting connections, refuses builds still waiting for a slot,
+/// lets running builds finish and be answered, and returns once they have,
+/// or after [`drain_window`] if any are still open.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    builder: Builder,
+    token: &str,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let window = drain_window(builder.options());
+    let app = router(builder.clone(), token);
+    let (draining_tx, mut draining) = tokio::sync::watch::channel(false);
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown.await;
+        tracing::info!(window_secs = window.as_secs(), "draining: running builds finish, queued ones are refused");
+        builder.close();
+        let _ = draining_tx.send(true);
+    });
+    let deadline = async move {
+        if draining.wait_for(|started| *started).await.is_ok() {
+            tokio::time::sleep(window).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        result = server.into_future() => result,
+        () = deadline => {
+            tracing::warn!("builds still open after the drain window");
+            Ok(())
+        }
+    }
+}
 
 struct Service {
     builder: Builder,

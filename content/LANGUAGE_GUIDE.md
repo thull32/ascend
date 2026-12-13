@@ -142,6 +142,11 @@ A block passes in one of two ways:
   where the package clause, imports and supporting types would bury the three lines the paragraph is
   about, and for any Rust example too long to repeat.
 
+An example file that no block quotes is an error (a leftover), with one exception: the program behind a
+number or a transcript the lesson shows without its code. Keep it beside the lesson so the number can be
+reproduced, and make its first line `// aux: <what it measures or produces>`. It is compiled like the
+rest.
+
 Words after the language in the fence's info string change the check:
 
 - ```` ```rust fails ```` and ```` ```go fails ```` — the block must *not* compile (on its own, or as

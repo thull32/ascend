@@ -2,7 +2,7 @@
 slug: errors-as-values
 title: "Errors as values: Result, Option, ? and what a panic is for"
 description: Read and write ?-based Rust and say what it expands to, treat each From impl as a design decision, choose between Option and Result and the combinator that fits, and hold an unwrap/expect/panic policy a team can enforce with clippy, with the run-time cost of a panic measured.
-minutes: 57
+minutes: 55
 difficulty: medium
 tags: [rust, errors, result, option, panic, clippy, languages]
 ---

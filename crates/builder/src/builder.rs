@@ -5,7 +5,9 @@ use std::time::Instant;
 
 use tokio::sync::Semaphore;
 
+use crate::caches::{CacheTrim, SharedCaches};
 use crate::diagnostics::{cap, general};
+use crate::process::Limits;
 use crate::workspace::Workspace;
 use crate::{
     BuildError, BuildOutput, BuildRequest, Diagnostic, DiagnosticFile, Language, MAX_FILE_BYTES, Options, Severity, go,
@@ -16,6 +18,7 @@ struct Inner {
     workspace: Workspace,
     slots: Arc<Semaphore>,
     options: Options,
+    caches: SharedCaches,
 }
 
 /// Builds exercises. Cheap to clone; clones share the slots.
@@ -36,10 +39,11 @@ pub(crate) struct Built {
 /// the job ends however it ends.
 pub(crate) struct JobDir {
     path: PathBuf,
+    limits: Limits,
 }
 
 impl JobDir {
-    fn create(jobs: &Path) -> Result<Self, BuildError> {
+    fn create(jobs: &Path, limits: Limits) -> Result<Self, BuildError> {
         use std::os::unix::fs::DirBuilderExt;
         // 122 random bits from the OS generator.
         let path = jobs.join(uuid::Uuid::new_v4().simple().to_string());
@@ -47,7 +51,7 @@ impl JobDir {
             .mode(0o700)
             .create(&path)
             .map_err(|e| BuildError::Internal(format!("creating a job directory: {e}")))?;
-        let dir = Self { path };
+        let dir = Self { path, limits };
         for sub in ["home", "tmp"] {
             dir.mkdir(sub)?;
         }
@@ -56,6 +60,11 @@ impl JobDir {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The limits for this job's toolchain processes.
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     pub fn mkdir(&self, sub: &str) -> Result<PathBuf, BuildError> {
@@ -93,7 +102,8 @@ impl Builder {
             tracing::warn!(error = %e, "could not mark the process non-dumpable");
         }
         let slots = Arc::new(Semaphore::new(options.slots.max(1)));
-        Ok(Self { inner: Arc::new(Inner { workspace, slots, options }) })
+        let caches = SharedCaches::load(vec![workspace.go.cache.clone(), workspace.go.staticcheck_cache.clone()]);
+        Ok(Self { inner: Arc::new(Inner { workspace, slots, options, caches }) })
     }
 
     /// Builds once a slot is free. Refuses with [`BuildError::Busy`] if none
@@ -110,15 +120,53 @@ impl Builder {
         let permit = tokio::time::timeout(self.inner.options.queue_timeout, self.inner.slots.clone().acquire_owned())
             .await
             .map_err(|_| BuildError::Busy)?
-            .map_err(|e| BuildError::Internal(e.to_string()))?;
-        let inner = self.inner.clone();
+            // Closed: the service is draining (see `close`).
+            .map_err(|_| BuildError::Busy)?;
+        let builder = self.clone();
         tokio::spawn(async move {
-            let output = run_job(&inner, &req).await;
+            let output = run_job(&builder.inner, &req).await;
             drop(permit);
+            if req.language == Language::Go && builder.inner.caches.build_done() {
+                tokio::spawn(async move { builder.trim_caches().await });
+            }
             output
         })
         .await
         .map_err(|e| BuildError::Internal(format!("build task failed: {e}")))?
+    }
+
+    /// Removes what Go builds added to the shared Go caches since load,
+    /// once no build runs (it waits for running ones and holds new ones
+    /// back meanwhile, a few milliseconds). Runs by itself every 32 Go
+    /// builds. `None` once the builder is closed.
+    pub async fn trim_caches(&self) -> Option<CacheTrim> {
+        let total = u32::try_from(self.inner.options.slots.max(1)).unwrap_or(u32::MAX);
+        let all = self.inner.slots.clone().acquire_many_owned(total).await.ok()?;
+        let builder = self.clone();
+        let started = Instant::now();
+        let trimmed = tokio::task::spawn_blocking(move || builder.inner.caches.trim()).await.ok();
+        drop(all);
+        if let Some(t) = trimmed {
+            tracing::info!(
+                entries = t.entries,
+                bytes = t.bytes,
+                ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "trimmed the Go caches"
+            );
+        }
+        trimmed
+    }
+
+    /// Stops taking builds: builds waiting for a slot, and any asked for
+    /// later, get [`BuildError::Busy`]; builds already running finish. For a
+    /// draining service, whose remaining time covers a running build but not
+    /// a wait in the queue as well.
+    pub fn close(&self) {
+        self.inner.slots.close();
+    }
+
+    pub fn options(&self) -> &Options {
+        &self.inner.options
     }
 
     /// (slots in use, total slots) on this instance.
@@ -128,11 +176,25 @@ impl Builder {
     }
 }
 
+/// The error for a build that tried to write a file over the size limit.
+pub(crate) fn file_too_large(limits: Limits) -> Diagnostic {
+    let message = format!(
+        "The build tried to write a file larger than {} MiB and was stopped. A very large constant, static or array can do this.",
+        limits.file_size.div_ceil(1 << 20)
+    );
+    general(Severity::Error, DiagnosticFile::Source, "too_large", message, String::new())
+}
+
 /// The linked test binary, or an error diagnostic when it is over
-/// [`MAX_WASM_BYTES`](crate::MAX_WASM_BYTES).
-pub(crate) fn read_wasm(path: &Path) -> Result<Result<Vec<u8>, Diagnostic>, BuildError> {
+/// [`MAX_WASM_BYTES`](crate::MAX_WASM_BYTES) or reached the file size limit
+/// (the Go linker ignores the write error and leaves a truncated file).
+pub(crate) fn read_wasm(job: &JobDir, name: &str) -> Result<Result<Vec<u8>, Diagnostic>, BuildError> {
+    let path = job.path().join(name);
     let size =
-        std::fs::metadata(path).map_err(|e| BuildError::Internal(format!("reading the test binary: {e}")))?.len();
+        std::fs::metadata(&path).map_err(|e| BuildError::Internal(format!("reading the test binary: {e}")))?.len();
+    if size >= job.limits().file_size {
+        return Ok(Err(file_too_large(job.limits())));
+    }
     if size > crate::MAX_WASM_BYTES as u64 {
         let message = format!(
             "The test binary is {} MiB; the limit is {} MiB. Use fewer or smaller dependencies.",
@@ -141,7 +203,7 @@ pub(crate) fn read_wasm(path: &Path) -> Result<Result<Vec<u8>, Diagnostic>, Buil
         );
         return Ok(Err(general(Severity::Error, DiagnosticFile::Source, "too_large", message, String::new())));
     }
-    std::fs::read(path).map(Ok).map_err(|e| BuildError::Internal(format!("reading the test binary: {e}")))
+    std::fs::read(&path).map(Ok).map_err(|e| BuildError::Internal(format!("reading the test binary: {e}")))
 }
 
 /// A file over the size limit, as an error diagnostic on that file.
@@ -166,12 +228,15 @@ fn oversized(req: &BuildRequest) -> Option<Diagnostic> {
 
 async fn run_job(inner: &Inner, req: &BuildRequest) -> Result<BuildOutput, BuildError> {
     let timeout = inner.options.build_timeout;
-    let job = JobDir::create(&inner.workspace.jobs)?;
+    let job = JobDir::create(&inner.workspace.jobs, Limits { file_size: inner.options.file_size_limit })?;
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + timeout;
     let built = match req.language {
         Language::Rust => rust::build(&inner.workspace, &job, req, deadline).await?,
-        Language::Go => go::build(&inner.workspace, &job, req, deadline).await?,
+        Language::Go => {
+            inner.caches.keep_own_trim_off();
+            go::build(&inner.workspace, &job, req, deadline).await?
+        }
     };
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     drop(job);

@@ -38,6 +38,8 @@ check: ## Everything CI runs, locally (Rust and Go tests skip without `make grad
 	cargo run -q -p ascend-core --example validate_content -- ./content
 	python3 scripts/validate_problems.py
 	python3 scripts/check_program_exercises.py
+	python3 scripts/check_code_blocks.py
+	python3 -m unittest discover -s scripts/tests
 	cd web && pnpm typecheck && pnpm test
 
 content: ## Validate curriculum and practice problems
@@ -45,6 +47,7 @@ content: ## Validate curriculum and practice problems
 	python3 scripts/validate_problems.py
 	python3 scripts/shuffle_quiz_options.py --check
 	python3 scripts/check_program_exercises.py
+	python3 scripts/check_code_blocks.py
 
 solutions: ## Grade every reference solution with the server's grader (needs `make grader`)
 	cargo run -q -p ascend-api -- --grade-solutions

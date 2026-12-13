@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tokio::process::Command;
 use tokio::time::Instant;
 
-use crate::builder::{Built, JobDir, read_wasm};
+use crate::builder::{Built, JobDir, file_too_large, read_wasm};
 use crate::diagnostics::{Scrubber, first_line, general};
 use crate::process::{Ran, command, run};
 use crate::workspace::{RustToolchain, Workspace};
@@ -49,7 +49,10 @@ pub(crate) async fn build(
         lib.args(["--force-warn", lint]);
     }
     lib.arg(SOURCE);
-    let ran = run(lib, deadline).await?;
+    let ran = run(lib, deadline, job.limits()).await?;
+    if ran.file_too_large {
+        return Ok(Built { diagnostics: vec![file_too_large(job.limits())], wasm: None, timed_out: false });
+    }
     let mut diagnostics = step_diagnostics(&ran, DiagnosticFile::Source, SOURCE, &scrub);
     if ran.timed_out || diagnostics.iter().any(|d| d.severity == Severity::Error) {
         return Ok(Built { diagnostics, wasm: None, timed_out: ran.timed_out });
@@ -60,14 +63,18 @@ pub(crate) async fn build(
     tests.args(["--test", "--crate-name", "tests", "--cap-lints", "allow", "-C", "strip=symbols"]);
     tests.arg("--extern").arg(format!("exercise={}", job.path().join("out/libexercise.rlib").display()));
     tests.args(["-o", "out/tests.wasm", TESTS]);
-    let ran = run(tests, deadline).await?;
+    let ran = run(tests, deadline, job.limits()).await?;
+    if ran.file_too_large {
+        diagnostics.push(file_too_large(job.limits()));
+        return Ok(Built { diagnostics, wasm: None, timed_out: false });
+    }
     let test_diagnostics = step_diagnostics(&ran, DiagnosticFile::Tests, TESTS, &scrub);
     let failed = ran.timed_out || test_diagnostics.iter().any(|d| d.severity == Severity::Error);
     diagnostics.extend(test_diagnostics);
     if failed {
         return Ok(Built { diagnostics, wasm: None, timed_out: ran.timed_out });
     }
-    let wasm = match read_wasm(&job.path().join("out/tests.wasm"))? {
+    let wasm = match read_wasm(job, "out/tests.wasm")? {
         Ok(wasm) => Some(wasm),
         Err(too_large) => {
             diagnostics.push(too_large);
