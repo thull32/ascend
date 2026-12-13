@@ -9,7 +9,7 @@ use super::{password, token};
 use crate::entities::prelude::*;
 use crate::entities::{sessions, users};
 use crate::error::{AppError, AppResult};
-use crate::services::activity;
+use crate::services::{activity, daily};
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct RegisterInput {
@@ -51,6 +51,8 @@ pub struct CurrentUser {
     pub weekly_hours: i16,
     pub preferred_language: String,
     pub timezone: Option<String>,
+    pub daily_minutes: i16,
+    pub reminder_hour: Option<i16>,
     pub email_verified: bool,
     pub onboarded: bool,
     pub created_at: chrono::DateTime<Utc>,
@@ -74,6 +76,8 @@ impl From<users::Model> for CurrentUser {
             weekly_hours: u.weekly_hours,
             preferred_language: u.preferred_language,
             timezone: u.timezone,
+            daily_minutes: u.daily_minutes,
+            reminder_hour: u.reminder_hour,
             email_verified: u.email_verified_at.is_some(),
             onboarded: u.onboarded_at.is_some(),
             created_at: u.created_at,
@@ -167,6 +171,8 @@ impl AuthService {
             weekly_hours: Set(8),
             preferred_language: Set("python".into()),
             timezone: Set(timezone),
+            daily_minutes: Set(15),
+            reminder_hour: Set(None),
             email_verified_at: Set(None),
             onboarded_at: Set(None),
             last_login_at: Set(Some(now)),
@@ -352,7 +358,23 @@ pub struct ProfileUpdate {
     /// IANA name such as `Europe/London`; validated against Postgres.
     #[validate(length(min = 1, max = 64))]
     pub timezone: Option<String>,
+    /// The daily goal, in minutes of active study.
+    #[validate(range(min = 5, max = 240))]
+    pub daily_minutes: Option<i16>,
+    /// Local hour (0 to 23) for the reminder email; `null` turns it off.
+    /// Absent leaves it as it is.
+    #[serde(default, deserialize_with = "present")]
+    pub reminder_hour: Option<Option<i16>>,
     pub onboarded: Option<bool>,
+}
+
+/// Tells a field sent as `null` (`Some(None)`) from one left out (`None`).
+fn present<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 impl AuthService {
@@ -384,11 +406,27 @@ impl AuthService {
             }
             active.timezone = Set(Some(v));
         }
+        let goal_changed = update.daily_minutes.is_some();
+        if let Some(v) = update.daily_minutes {
+            active.daily_minutes = Set(v);
+        }
+        if let Some(v) = update.reminder_hour {
+            if v.is_some_and(|h| !(0..24).contains(&h)) {
+                return Err(AppError::validation("reminder_hour must be between 0 and 23"));
+            }
+            active.reminder_hour = Set(v);
+        }
         if update.onboarded == Some(true) {
             active.onboarded_at = Set(Some(Utc::now()));
         }
         active.updated_at = Set(Utc::now());
-        Ok(active.update(&self.db).await?.into())
+        let txn = self.db.begin().await?;
+        let user = active.update(&txn).await?;
+        if goal_changed {
+            daily::mark_goal_if_reached(&txn, user_id).await?;
+        }
+        txn.commit().await?;
+        Ok(user.into())
     }
 }
 

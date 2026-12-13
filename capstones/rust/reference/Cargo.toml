@@ -1,0 +1,75 @@
+[package]
+name = "jobq"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+description = "A durable job queue over HTTP on Postgres, and a worker that runs its jobs"
+license = "MIT"
+publish = false
+
+# Not part of any enclosing workspace: this directory builds on its own.
+[workspace]
+
+[[bin]]
+name = "jobq"
+path = "src/main.rs"
+
+[[bin]]
+name = "jobq-worker"
+path = "src/bin/jobq-worker.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "server-graceful", "service", "tokio"] }
+prometheus = { version = "0.14", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+# Numbers in payloads and results are kept as written (a 30-digit order id is
+# not rounded to an f64): SPEC.md returns payloads "as given".
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_path_to_error = "0.1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["json", "macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls-aws-lc-rs", "uuid"] }
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower = { version = "0.5", default-features = false }
+tower-http = { version = "0.7", features = ["catch-panic", "timeout"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+time = { version = "0.3", features = ["macros"] }
+tokio = { version = "1", features = ["test-util"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Panics are for bugs. Outside tests, every `unwrap` or `expect` must say why
+# it cannot fail, with an `#[allow]` and a comment; see clippy.toml for tests.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+# Pedantic lints this crate does not follow, each for a reason:
+# - every public function here can fail in one documented way, its error type;
+missing_errors_doc = "allow"
+# - `jobq::job::Job` reads better at the call site than `jobq::job::Record`.
+module_name_repetitions = "allow"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

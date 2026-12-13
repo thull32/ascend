@@ -116,17 +116,39 @@ check_go() {
 	step "go: starter milestone-1 tests fail" expect_failure bash -c "cd '$starter' && go test ./internal/job/"
 }
 
+# ---- Rust: capstones/rust (maintained with the Rust reference) ---------------
+# The reference's tests read DATABASE_URL: with it, the Postgres store's
+# contract tests run too. The starter must compile, pass clippy with its
+# allowance, and fail every milestone-1 test (`cargo test --lib`).
+rust_starter_tests_fail() { # rust_starter_tests_fail STARTER_DIR
+	local out
+	if out="$(cd "$1" && cargo test --locked --lib 2>&1)"; then
+		echo "$out"
+		echo "the starter's milestone-1 tests passed: a starter must leave them failing"
+		return 1
+	fi
+	if ! grep -q "test result: FAILED. 0 passed" <<<"$out"; then
+		echo "$out"
+		echo "want the milestone-1 tests to compile and every one of them to fail"
+		return 1
+	fi
+	grep "test result" <<<"$out"
+}
+
 check_rust() {
 	local ref="$HERE/rust/reference" starter="$HERE/rust/starter" db
 	db="$(database_for rust)" || { step "rust: create the database" false; return; }
 	step "rust: reference fmt" bash -c "cd '$ref' && cargo fmt --check"
-	step "rust: reference clippy" bash -c "cd '$ref' && cargo clippy --all-targets -- -D warnings"
-	step "rust: reference tests" bash -c "cd '$ref' && JOBQ_TEST_DATABASE_URL='$db' cargo test"
-	step "rust: reference build" bash -c "cd '$ref' && cargo build" || return
-	conformance rust "$ref/target/debug/jobq" "$ref/target/debug/jobq-worker" "$db"
-	step "rust: starter builds" bash -c "cd '$starter' && cargo check --all-targets"
-	step "rust: starter milestone-1 tests fail" expect_failure bash -c "cd '$starter' && cargo test"
+	step "rust: reference clippy" bash -c "cd '$ref' && cargo clippy --locked --all-targets -- -D warnings"
+	step "rust: reference tests" bash -c "cd '$ref' && DATABASE_URL='$db' cargo test --locked"
+	step "rust: reference build" bash -c "cd '$ref' && cargo build --locked --release" || return
+	conformance rust "$ref/target/release/jobq" "$ref/target/release/jobq-worker" "$db"
+	step "rust: starter fmt and clippy" \
+		bash -c "cd '$starter' && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings"
+	step "rust: starter builds" bash -c "cd '$starter' && cargo check --locked --all-targets"
+	step "rust: starter milestone-1 tests fail" rust_starter_tests_fail "$starter"
 }
+# ---- end Rust ---------------------------------------------------------------
 
 step "conformance suite compiles" python3 -m py_compile "$HERE"/conformance/*.py
 for lang in "${@:-go rust}"; do

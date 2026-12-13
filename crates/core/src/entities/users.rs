@@ -19,6 +19,10 @@ pub struct Model {
     /// IANA time zone name; `None` means UTC. Days (streaks) are the
     /// learner's local days.
     pub timezone: Option<String>,
+    /// The daily goal: minutes of active study.
+    pub daily_minutes: i16,
+    /// Local hour (0 to 23) for the reminder email; `None` means none.
+    pub reminder_hour: Option<i16>,
     /// When the learner followed a verification or reset link.
     pub email_verified_at: Option<DateTime<Utc>>,
     pub onboarded_at: Option<DateTime<Utc>>,

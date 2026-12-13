@@ -48,12 +48,17 @@ jobs:
       # The server embeds web/dist at compile time; a placeholder is enough for Rust CI.
       - run: mkdir -p web/dist && echo '<!doctype html><title>ci</title>' > web/dist/index.html
       # CPython and QuickJS for WASI, which the grader runs learner code in.
-      # The script pins them by digest, so its hash is the cache key.
+      # The script pins them by digest, so its hash is the cache key, plus the
+      # Wasmtime version: the cached .cwasm files are only usable by the
+      # Wasmtime that precompiled them.
+      - name: Wasmtime version
+        id: wasmtime
+        run: echo "version=$(awk '/^name = "wasmtime"$/{getline; gsub(/"/,"",$3); print $3}' Cargo.lock)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: grader
         with:
           path: runtimes/grader
-          key: grader-${{ hashFiles('scripts/grader-runtimes.sh') }}
+          key: grader-${{ hashFiles('scripts/grader-runtimes.sh') }}-wasmtime-${{ steps.wasmtime.outputs.version }}
       - name: Fetch and prepare the grader runtimes
         if: steps.grader.outputs.cache-hit != 'true'
         run: |

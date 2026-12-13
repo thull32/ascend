@@ -1,8 +1,10 @@
-import { ArrowRight, Flame, Trophy } from "lucide-react";
+import { Flame, Trophy } from "lucide-react";
 import { Link, Navigate } from "react-router";
 import { useAuth } from "../lib/auth";
-import { useCurriculum, useProgress, useRoadmap } from "../lib/queries";
-import { Card, PageTitle, Progress, Spinner } from "../components/ui";
+import { useCurriculum, useDaily, useDismissNewBadges, useProgress, useRoadmap } from "../lib/queries";
+import { Card, ErrorBox, PageTitle, Progress, Spinner } from "../components/ui";
+import { ActivityCalendar, Badges, freezeNote, TodayCard } from "../components/Daily";
+import { addDays } from "../lib/days";
 import { formatHours } from "../lib/utils";
 
 export default function Dashboard() {
@@ -10,37 +12,38 @@ export default function Dashboard() {
   const progress = useProgress();
   const roadmap = useRoadmap();
   const curriculum = useCurriculum();
+  const daily = useDaily();
+  const dismissBadges = useDismissNewBadges();
   if (user && !user.onboarded) return <Navigate to="/onboarding" replace />;
   if (!progress.data || !roadmap.data || !curriculum.data) return <Spinner className="mt-20" />;
   const p = progress.data;
   const r = roadmap.data;
   const tracks = curriculum.data.tracks;
+  const streak = daily.data?.streak.days ?? p.streak_days;
+  const note = daily.data ? freezeNote(daily.data, addDays(daily.data.day, -1)) : null;
+  const pace = (
+    <>
+      {formatHours(r.remaining_hours)} of the roadmap remaining · about {Math.ceil(r.weeks_at_current_pace)} weeks at your pace
+    </>
+  );
   return (
     <div>
       <PageTitle title={`Hi ${user?.display_name}.`} subtitle={`Target: ${user?.target_level ?? "senior"} at ${user?.target_company ?? "a top-tier company"} · ${user?.weekly_hours} h/week`} />
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <h2 className="text-sm font-medium text-muted">Up next</h2>
-          {r.next_lesson ? (
-            <>
-              <p className="mt-1 text-xs text-muted">{r.next_lesson.module_title}</p>
-              <p className="text-lg font-semibold">{r.next_lesson.title}</p>
-              <Link to={`/learn/${r.next_lesson.slug}`} className="mt-3 inline-flex items-center gap-2 rounded-lg bg-accent-strong px-4 py-2 text-sm font-medium text-white hover:bg-accent" data-testid="continue">
-                Continue <ArrowRight className="h-4 w-4" />
-              </Link>
-            </>
-          ) : (
-            <p className="mt-1">You have finished the reading roadmap. Review your quiz results and try unfamiliar problems or a mock interview to check your readiness.</p>
-          )}
-          <p className="mt-4 text-xs text-muted">
-            {formatHours(r.remaining_hours)} remaining · about {Math.ceil(r.weeks_at_current_pace)} weeks at your pace
-          </p>
-        </Card>
+        {daily.data ? (
+          <TodayCard daily={daily.data} footer={pace} />
+        ) : (
+          <Card className="lg:col-span-2">
+            <h2 className="text-sm font-medium text-muted">Today</h2>
+            {daily.error ? <ErrorBox error={daily.error} className="mt-2" /> : <Spinner className="mt-6" />}
+            <p className="mt-4 text-xs text-muted">{pace}</p>
+          </Card>
+        )}
         <Card>
           <div className="flex items-center gap-4">
             <div>
               <div className="flex items-center gap-1 text-2xl font-semibold">
-                <Flame className="h-5 w-5 text-warn" /> {p.streak_days}
+                <Flame className="h-5 w-5 text-warn" aria-hidden /> {streak}
               </div>
               <div className="text-xs text-muted">day streak</div>
             </div>
@@ -51,6 +54,8 @@ export default function Dashboard() {
               <div className="text-xs text-muted">XP</div>
             </div>
           </div>
+          {note ? <p className="mt-2 text-xs text-muted">{note}</p> : null}
+          {daily.data && daily.data.streak.longest > streak ? <p className="mt-1 text-xs text-muted">Longest: {daily.data.streak.longest} days</p> : null}
           <dl className="mt-4 space-y-2 text-sm">
             <Stat label="Lessons read" value={`${p.lessons_completed} / ${p.lessons_total}`} />
             <Stat label="Problems solved" value={`${p.problems_solved} / ${p.problems_total}`} />
@@ -58,6 +63,16 @@ export default function Dashboard() {
           </dl>
         </Card>
       </div>
+      {daily.data ? (
+        <>
+          <div className="mt-4">
+            <ActivityCalendar daily={daily.data} />
+          </div>
+          <div className="mt-8">
+            <Badges badges={daily.data.badges} onDismiss={dismissBadges} />
+          </div>
+        </>
+      ) : null}
       <h2 className="mb-3 mt-8 text-lg font-semibold">Reading progress by track</h2>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {tracks.map((t) => {

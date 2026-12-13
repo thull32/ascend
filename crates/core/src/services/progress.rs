@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use sea_orm::sea_query;
 use sea_orm::*;
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::content::Curriculum;
 use crate::entities::prelude::*;
-use crate::entities::{activity_days, lesson_progress, module_preferences, quiz_attempts, submissions};
+use crate::entities::{lesson_progress, module_preferences, quiz_attempts, submissions};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,17 +187,11 @@ impl ProgressService {
             progress.iter().filter(|p| p.status == "in_progress").map(|p| p.lesson_slug.clone()).collect();
 
         // Streak: consecutive days in the learner's time zone (ending today
-        // or yesterday) with any learning activity, from the activity log.
+        // or yesterday) with any learning activity, from the activity log;
+        // one missed day a week is forgiven.
         let today = super::activity::today(&self.db, user_id).await?;
-        let days: Vec<chrono::NaiveDate> = ActivityDays::find()
-            .select_only()
-            .column(activity_days::Column::Day)
-            .filter(activity_days::Column::UserId.eq(user_id))
-            .filter(activity_days::Column::Day.gte(today - Duration::days(400)))
-            .into_tuple()
-            .all(&self.db)
-            .await?;
-        let streak = compute_streak(&days, today);
+        let days = super::activity::days(&self.db, user_id, today).await?;
+        let streak = super::activity::streak(&days, today).days;
 
         // A quiz counts once per lesson, however many times it is retaken:
         // XP must reward learning, not repetition.
@@ -245,36 +239,5 @@ impl ProgressService {
                 .collect(),
             per_track,
         })
-    }
-}
-
-fn compute_streak(days: &[chrono::NaiveDate], today: chrono::NaiveDate) -> u32 {
-    let mut streak = 0u32;
-    let mut cursor = today;
-    let set: std::collections::HashSet<_> = days.iter().copied().collect();
-    // Allow the streak to be "alive" if the last activity was yesterday.
-    if !set.contains(&cursor) {
-        cursor -= Duration::days(1);
-    }
-    while set.contains(&cursor) {
-        streak += 1;
-        cursor -= Duration::days(1);
-    }
-    streak
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::NaiveDate;
-
-    #[test]
-    fn streak_counts_consecutive_days() {
-        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
-        let today = d("2026-09-26");
-        assert_eq!(compute_streak(&[d("2026-09-24"), d("2026-09-25"), d("2026-09-26")], today), 3);
-        assert_eq!(compute_streak(&[d("2026-09-24"), d("2026-09-25")], today), 2);
-        assert_eq!(compute_streak(&[d("2026-09-20")], today), 0);
-        assert_eq!(compute_streak(&[], today), 0);
     }
 }

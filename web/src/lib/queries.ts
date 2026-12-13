@@ -4,7 +4,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useAuth } from "./auth";
-import type { CoachStatus, Curriculum, Lesson, Module, Problem, ProblemSummary, ProgressSummary, Roadmap, SearchHit, Track } from "./types";
+import type { CoachStatus, Curriculum, Daily, Lesson, Module, Problem, ProblemSummary, ProgressSummary, ReviewSession, Roadmap, SearchHit, Track } from "./types";
 
 const CONTENT_STALE = 30 * 60 * 1000;
 
@@ -37,11 +37,53 @@ export function useCoachStatus() {
   return useQuery({ queryKey: ["coach-status", user?.id], queryFn: () => api.get<CoachStatus>("/coach/status"), enabled: !!user, staleTime: 60_000 });
 }
 
+/** Today's plan, streak, calendar and badges. The server marks a badge
+ *  `new` only in the response that awarded it, which may be read on another
+ *  page; the mark is carried over to later reads until the learner
+ *  dismisses it (useDismissNewBadges). */
+export function useDaily() {
+  const { user } = useAuth();
+  const qc = useQueryClient();
+  const key = ["daily", user?.id];
+  return useQuery({
+    queryKey: key,
+    queryFn: async () => {
+      const unseen = new Set(qc.getQueryData<Daily>(key)?.badges.filter((b) => b.new).map((b) => b.id));
+      const d = await api.get<Daily>("/daily");
+      return unseen.size ? { ...d, badges: d.badges.map((b) => (unseen.has(b.id) ? { ...b, new: true } : b)) } : d;
+    },
+    enabled: !!user,
+    staleTime: 15_000,
+  });
+}
+export function useDismissNewBadges() {
+  const { user } = useAuth();
+  const qc = useQueryClient();
+  return () => qc.setQueryData<Daily>(["daily", user?.id], (d) => d && { ...d, badges: d.badges.map((b) => ({ ...b, new: false })) });
+}
+/** What is left of today's review. Read once per visit: an answered
+ *  question leaves the server's list, so the page steps through its copy. */
+export function useDailyReview() {
+  const { user } = useAuth();
+  return useQuery({
+    queryKey: ["daily-review", user?.id],
+    queryFn: () => api.get<ReviewSession>("/daily/review"),
+    enabled: !!user,
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** Lessons, quizzes and submissions change progress, the roadmap and
+ *  today's plan. */
 export function useInvalidateProgress() {
   const qc = useQueryClient();
   return () => {
     void qc.invalidateQueries({ queryKey: ["progress"] });
     void qc.invalidateQueries({ queryKey: ["roadmap"] });
+    void qc.invalidateQueries({ queryKey: ["daily"] });
   };
 }
 

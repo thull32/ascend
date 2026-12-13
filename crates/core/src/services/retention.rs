@@ -8,6 +8,7 @@
 //! | Mock interviews | 365 days after they started |
 //! | AI usage counters | 90 days |
 //! | Activity days | 400 days (streaks look back that far) |
+//! | Study days (minutes and review counts) | 400 days, with activity days |
 //! | Daily review episodes | 30 days (`ReviewService::expire`, run from the same hourly loop) |
 //! | Recognised browsers | 365 days after last use |
 //! | Admin audit log | 365 days |
@@ -67,6 +68,7 @@ pub struct Report {
     pub interviews: u64,
     pub ai_usage: u64,
     pub activity_days: u64,
+    pub study_days: u64,
     pub devices: u64,
     pub admin_audit: u64,
     pub reports: u64,
@@ -114,6 +116,11 @@ const ACTIVITY: Rule = Rule {
     name: "activity_days",
     sql: "DELETE FROM activity_days WHERE (user_id, day) IN ( \
             SELECT user_id, day FROM activity_days WHERE day < current_date - $1::int LIMIT $2)",
+};
+const STUDY: Rule = Rule {
+    name: "study_days",
+    sql: "DELETE FROM study_days WHERE (user_id, day) IN ( \
+            SELECT user_id, day FROM study_days WHERE day < current_date - $1::int LIMIT $2)",
 };
 const DEVICES: Rule = Rule {
     name: "login_devices",
@@ -192,12 +199,13 @@ async fn expire(db: &DatabaseConnection, rule: &Rule, days: i32) -> AppResult<Op
 /// deleted, when another replica is running one.
 pub async fn run(db: &DatabaseConnection, policy: Policy) -> AppResult<Report> {
     let mut report = Report { ran: true, ..Report::default() };
-    let rules: [(&Rule, i32, &mut u64); 8] = [
+    let rules: [(&Rule, i32, &mut u64); 9] = [
         (&SUBMISSIONS, policy.submissions_days, &mut report.submissions),
         (&CONVERSATIONS, policy.conversations_days, &mut report.conversations),
         (&INTERVIEWS, policy.interviews_days, &mut report.interviews),
         (&AI_USAGE, policy.ai_usage_days, &mut report.ai_usage),
         (&ACTIVITY, policy.activity_days, &mut report.activity_days),
+        (&STUDY, policy.activity_days, &mut report.study_days),
         (&DEVICES, policy.devices_days, &mut report.devices),
         (&ADMIN_AUDIT, policy.admin_audit_days, &mut report.admin_audit),
         (&REPORTS, policy.reports_days, &mut report.reports),

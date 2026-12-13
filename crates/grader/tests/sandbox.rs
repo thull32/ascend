@@ -247,6 +247,42 @@ def probe(what):
     assert_eq!(actuals(&o)[0], json!(["undefined", "undefined", "blocked", "undefined", "undefined"]));
 }
 
+/// The read-only `/lib` mount is the only directory the sandbox sees (Python
+/// only: QuickJS learner code has no file API). Paths that climb out of it
+/// with `..` must not reach the host, nothing inside it may be changed, and
+/// the standard library must stay readable. The append and remove probes
+/// target files nothing imports, and opening for append writes no bytes, so
+/// a regression fails the test without breaking the runtimes.
+#[tokio::test]
+async fn the_read_only_library_cannot_be_escaped_or_changed() {
+    let Some(g) = grader() else { return };
+    let py = r#"
+def probe(what):
+    import os
+    try:
+        if what == "parent": return open("/lib/../etc/passwd").read()[:10]
+        if what == "deep parent": return open("/lib/python3.14/../../../../etc/passwd").read()[:10]
+        if what == "list parent": return os.listdir("/lib/..")
+        if what == "create": open("/lib/ascend_probe", "w"); return "created"
+        if what == "append": open("/lib/python3.14/this.py", "a"); return "opened for append"
+        if what == "mkdir": os.mkdir("/lib/ascend_probe_dir"); return "made"
+        if what == "symlink": os.symlink("/etc/passwd", "/lib/ascend_probe_link"); return "linked"
+        if what == "remove": os.remove("/lib/python3.14/this.py"); return "removed"
+        if what == "read": return open("/lib/python3.14/os.py").read()[:12]
+    except BaseException as e:
+        return "blocked: " + type(e).__name__
+"#;
+    let escapes = ["parent", "deep parent", "list parent"];
+    let writes = ["create", "append", "mkdir", "symlink", "remove"];
+    let probes: Vec<&str> = escapes.iter().chain(&writes).copied().chain(["read"]).collect();
+    let o = g.run(job(Language::Python, py, "probe", probes.iter().map(|w| json!([w])).collect())).await.unwrap();
+    let got = actuals(&o);
+    for (what, got) in probes.iter().zip(&got).take(escapes.len() + writes.len()) {
+        assert!(got.as_str().is_some_and(|s| s.starts_with("blocked")), "{what} must fail inside /lib, got {got:?}");
+    }
+    assert_eq!(got.last(), Some(&json!("r\"\"\"OS routi")), "the standard library must stay readable");
+}
+
 #[tokio::test]
 async fn forged_harness_lines_do_not_override_real_results() {
     let Some(g) = grader() else { return };
