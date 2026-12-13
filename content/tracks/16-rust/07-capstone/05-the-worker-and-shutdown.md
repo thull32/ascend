@@ -19,8 +19,8 @@ Against the reference (shared 32-thread Ryzen 9 9950X3D under WSL2, Rust 1.98.1,
 
 ```text
 test_runs_up_to_concurrency_jobs_at_once (m4_worker.ConcurrencyTest.test_runs_up_to_concurrency_jobs_at_once) ... ok
+test_gives_up_a_job_whose_lease_it_lost (m4_worker.HeartbeatTest.test_gives_up_a_job_whose_lease_it_lost) ... ok
 test_heartbeats_keep_a_long_job_leased (m4_worker.HeartbeatTest.test_heartbeats_keep_a_long_job_leased) ... ok
-test_survives_losing_a_lease (m4_worker.HeartbeatTest.test_survives_losing_a_lease) ... ok
 …
 test_finishes_in_flight_requests_and_refuses_new_connections (m4_worker.ServerShutdownTest.test_finishes_in_flight_requests_and_refuses_new_connections) ... ok
 test_drains_running_jobs_and_claims_no_more (m4_worker.WorkerShutdownTest.test_drains_running_jobs_and_claims_no_more) ... ok
@@ -28,12 +28,12 @@ test_shutdown_timeout_cancels_jobs_and_leaves_them_leased (m4_worker.WorkerShutd
 test_unreachable_server_is_not_fatal (m4_worker.WorkerShutdownTest.test_unreachable_server_is_not_fatal) ... ok
 
 ----------------------------------------------------------------------
-Ran 16 tests in 10.927s
+Ran 16 tests in 11.005s
 
 OK
 ```
 
-The suite starts the binaries itself and sends them signals, so point `JOBQ_WORKER_CMD` and `JOBQ_SERVER_CMD` at built binaries, never at `cargo run`, which does not pass SIGTERM on. Expect the build to take 8 to 12 hours, an estimate; the worker's loop is short, and most of the time goes into deciding what each `select!` may drop.
+The suite starts the binaries itself, times their start-up, signals them and reads their exit status, so point `JOBQ_WORKER_CMD` and `JOBQ_SERVER_CMD` at built binaries (`make conformance` does). `cargo run` does hand SIGTERM to your program on Linux and macOS, since it replaces itself with it, but it compiles first whenever anything changed, and a failed build exits with cargo's status, not yours. Expect the build to take 8 to 12 hours, an estimate; the worker's loop is short, and most of the time goes into deciding what each `select!` may drop.
 
 ## The decisions this milestone forces
 
@@ -142,26 +142,26 @@ The trap worker saved one second and stranded a job for thirty: the server had c
 
 ### A worker that outlives its lease
 
-The heartbeat loop treats 409 `lease_lost` like any other failure: log it, try again at the next tick. The suite's lost-lease test passes, because its handler still finishes and frees the slot before the test's deadline:
+The heartbeat loop treats 409 `lease_lost` like any other failure: log it, try again at the next tick. The suite's lost-lease test freezes the worker with SIGSTOP during a 30-second job, lets `thief` claim it, resumes the worker and enqueues an `echo`, which can only run once the worker gives up the stolen job:
 
 ```text
-test_heartbeats_keep_a_long_job_leased (m4_worker.HeartbeatTest.test_heartbeats_keep_a_long_job_leased) ... ok
-test_survives_losing_a_lease (m4_worker.HeartbeatTest.test_survives_losing_a_lease) ... ok
+FAIL: test_gives_up_a_job_whose_lease_it_lost (m4_worker.HeartbeatTest.test_gives_up_a_job_whose_lease_it_lost)
+AssertionError: 28.818060347002756 not less than 5 : the worker freed its slot 28.8s after its lease was lost: on a heartbeat answered 409 lease_lost it must cancel the job (SPEC.md, The worker)
 ```
 
-The same scenario by hand (a 3-second job, 1-second leases, the worker frozen with SIGSTOP for 1.2 s while `thief` claims the job) shows what the test does not look at, the worker's log after it wakes:
+The slot came free only when the 30-second sleep ended. The same scenario by hand, with a 3-second job so that it ends, and the worker's log after it wakes:
 
 ```text
- 1.33s thief claimed it: thief attempt 2
- 4.37s w-demo's log since it woke:
-   46.980 WARN heartbeat failed; retrying at the next tick the server answered 409 lease_lost: worker w-demo does not hold a live lease on job 01a26fb7-7c5c-735f-af51-10b1ff33ac24
+ 1.35s thief claimed it: thief attempt 2
+ 4.41s w-demo's log since it woke:
+   00.662 WARN heartbeat failed; retrying at the next tick the server answered 409 lease_lost: worker w-demo does not hold a live lease on job 01a26ffb-718a-75a8-b706-2c128b9658db
    …
-   48.648 WARN heartbeat failed; retrying at the next tick the server answered 409 lease_lost: worker w-demo does not hold a live lease on job 01a26fb7-7c5c-735f-af51-10b1ff33ac24
-   48.693 INFO job succeeded
-   48.695 WARN reporting the outcome failed: the job is left to its lease the server answered 409 lease_lost: worker w-demo does not hold a live lease on job 01a26fb7-7c5c-735f-af51-10b1ff33ac24
+   02.003 WARN heartbeat failed; retrying at the next tick the server answered 409 lease_lost: worker w-demo does not hold a live lease on job 01a26ffb-718a-75a8-b706-2c128b9658db
+   02.320 INFO job succeeded
+   02.324 WARN reporting the outcome failed: the job is left to its lease the server answered 409 lease_lost: worker w-demo does not hold a live lease on job 01a26ffb-718a-75a8-b706-2c128b9658db
 ```
 
-For 1.7 seconds two workers ran the same job at the same time. With an email it is two emails; with a handler that writes a file or charges a card it is a race between two writers. The reference's log for the same scenario has one line: `lease lost: the job was cancelled, and is not reported`. A green suite is a floor; your own logs and tests have to cover what it cannot observe from outside.
+For about 1.7 seconds two workers ran the same job at the same time. With an email it is two emails; with a handler that writes a file or charges a card it is a race between two writers. The suite sees the held slot; the duplicate itself shows only in logs like these. The reference's log for the same scenario has one line: `lease lost: the job was cancelled, and is not reported`.
 
 ## Build it first. Then come back.
 
@@ -298,7 +298,7 @@ In Rust, a call that is not raced cannot be cancelled; in Go, a call whose conte
 - You count work being acquired, not just work running, against a concurrency limit.
 - You treat a lost lease as an order to stop, because a duplicate running in parallel is worse than one that runs later.
 - You design shutdown as ordered stages with their own deadlines inside the platform's kill window, and two tokens where there are two stages.
-- You test timing on a paused clock with exact assertions, and you know which properties a black-box suite cannot see.
+- You test timing on a paused clock with exact assertions, and you read your worker's logs for what a test sees only indirectly, such as a job running twice at once.
 
 ## Check yourself
 
@@ -317,10 +317,10 @@ In Rust, a call that is not raced cannot be cancelled; in Go, a call whose conte
     Dropping the future closes the connection, but the server may already have committed the claim. Those jobs are running under this worker's name with nobody running them; after the lease they are handed out again with an attempt spent. Measured, the trap stranded a job for its whole 30-second lease while the reference waited one second and ran it. Dropping a reqwest future is safe, and the server does not resend responses.
 - q: >-
     A worker's heartbeat loop logs a 409 lease_lost and keeps the handler running, as it does for timeouts. What does the conformance suite report?
-  options: ["`ConcurrencyTest` fails: two jobs count against one slot", "Nothing fails; two workers ran the same job for a while", "`WorkerShutdownTest` fails: the drain waits for the lost job", "`HeartbeatTest` fails: the job ends in the wrong state"]
-  answer: 1
+  options: ["`ConcurrencyTest` fails: two jobs count against one slot", "Nothing fails, because the stolen job still ends with the thief", "`WorkerShutdownTest` fails: the drain waits for the lost job", "`HeartbeatTest` fails: the slot is freed long after the lease is lost"]
+  answer: 3
   explanation: >-
-    The handler finishes, its complete is refused with 409, and the slot is freed before the test's deadline, so the test passes and the job ends with the thief, as the test expects. The damage is invisible from outside: measured, two workers ran the job in parallel for 1.7 seconds. The SPEC asks for the handler to be cancelled on lease_lost, and only the worker's own logs or a unit test against a fake show the difference.
+    The lost-lease test steals a 30-second job from a frozen worker with one slot, resumes it, and expects the next job to run within 5 seconds. A worker that keeps running the stolen job holds its only slot until the sleep ends: measured, 28.8 seconds. The stolen job does end with the thief, which the test also checks, but that is not what fails. Meanwhile two workers run the same job in parallel, which only the worker's own log shows directly. ConcurrencyTest and the shutdown tests never lose a lease.
 - q: >-
     In the reference, each job's task races its handler, a heartbeat loop and an `abandon` token. Which branch's drop needs the most care from whoever writes it?
   options: ["The handler, which may have done half its work when dropped", "The `abandon` token's future, which is not cancel safe", "None: a select! drops only branches that have not started", "The heartbeat loop, because a dropped heartbeat loses the lease"]
