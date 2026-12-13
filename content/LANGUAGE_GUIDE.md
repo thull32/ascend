@@ -141,6 +141,9 @@ grader.) Blocks are compiled natively against the lesson manifests in `solutions
 `solutions/examples/go/`, which are a superset of what exercises may use, so lesson code is written as
 a reader would write it on their own machine (`#[tokio::main]` on the default multi-threaded runtime, a
 real `TcpListener`). If a lesson needs a crate or module that is not in the manifest, add it there.
+Test code in blocks and example files (`#[cfg(test)]` modules, `#[test]` and `#[tokio::test]`
+functions, Go's `func TestX(t *testing.T)`) is compiled too, as the test build would compile it, and
+never run.
 
 A block passes in one of two ways:
 

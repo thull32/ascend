@@ -303,6 +303,57 @@ LESSONS = {
             {T}
         {T}
         """),
+    "k-tests.md": md(f"""
+        ---
+        slug: tests
+        title: Test code is compiled in test mode
+        ---
+        A program whose `main` is unused in test mode (a warning, not a problem):
+
+        {T}rust
+        fn main() {{}}
+
+        #[cfg(test)]
+        mod tests {{
+            #[test]
+            fn adds() {{
+                assert_eq!(1 + 1, 2);
+            }}
+        }}
+        {T}
+
+        {T}rust
+        pub async fn one() -> u32 {{ 1 }}
+
+        #[tokio::test]
+        async fn is_one() {{
+            assert_eq!(one().await, 1);
+        }}
+        {T}
+
+        Compiles, but its test does not:
+
+        {T}rust
+        pub fn f() -> u32 {{ 1 }}
+
+        #[cfg(test)]
+        mod tests {{
+            #[test]
+            fn wrong() {{
+                let s: String = super::f();
+            }}
+        }}
+        {T}
+
+        `fails` still means the normal build fails, whatever the tests do:
+
+        {T}rust fails
+        pub fn f() -> u32 {{ "no" }}
+
+        #[test]
+        fn t() {{}}
+        {T}
+        """),
 }
 
 REPO_FILES = {
@@ -553,6 +604,14 @@ class CheckCodeBlocks(unittest.TestCase):
         self.assertTrue(p.startswith("13: rust block in quiz question 1 (q) does not compile"), p)
         self.assertIn("g-quiz.md:14:", p)
 
+    def test_test_code_is_compiled_in_test_mode(self):
+        p = self.only("k-tests.md")
+        self.assertTrue(p.startswith("30: rust block compiles, but its test code does not (compiled in test mode"), p)
+        self.assertIn("k-tests.md:37:25", p)  # the compiler's location, mapped to the lesson
+        self.assertIn("mismatched types", p)
+        # The two that pass, and nothing else here has test code.
+        self.assertEqual(self.report.stats["tests"], 2)
+
     def test_info_strings(self):
         self.assertEqual(ccb.classify("rust"), ("rust", "", None, None))
         self.assertEqual(ccb.classify("go fails"), ("go", "fails", None, None))
@@ -599,6 +658,67 @@ class Excerpts(unittest.TestCase):
         found = list(ccb.scan(lines))
         self.assertEqual([(f.info, f.line, special) for f, special in found], [("quiz", 1, True), ("rust", 7, False)])
         self.assertEqual(found[1][0].code, "y\n")
+
+
+class TestCode(unittest.TestCase):
+    """Which Rust code is also compiled in test mode, and what that costs. Needs no compiler."""
+
+    def test_detection(self):
+        has = [
+            "#[test]\nfn t() {}",
+            "#[cfg(test)]\nmod tests {}",
+            "#[cfg(all(test, unix))]\nmod tests {}",
+            "#[cfg_attr(test, derive(Debug))]\nstruct S;",
+            "fn f() -> bool { cfg!(test) }",
+            "#[tokio::test]\nasync fn t() {}",
+            "#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\nasync fn t() {}",
+            "#[ sqlx :: test ]\nasync fn t() {}",
+            "#[rstest]\nfn t() {}",
+            "#[test_case(1)]\nfn t(n: u32) {}",
+            "#[should_panic]\nfn t() {}",
+            "    #[test]\n    fn indented() {}",
+        ]
+        hasnt = [
+            "fn main() {}",
+            "fn test() {}\nfn main() { test() }",  # a function named test is not test code
+            "#[derive(Debug)]\nstruct Test;",
+            "// tests are elsewhere\nfn f() {}",
+            "#[cfg(unix)]\nfn f() {}",
+        ]
+        for code in has:
+            self.assertTrue(ccb.Unit("rust", code).tests, code)
+        for code in hasnt:
+            self.assertFalse(ccb.Unit("rust", code).tests, code)
+        self.assertFalse(ccb.Unit("go", "package main\n\n// #[test]\nfunc main() {}\n").tests)
+
+    def test_a_second_pass_only_for_code_with_tests(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="code-blocks-tests-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        plain = ccb.Unit("rust", "pub fn f() {}\n")
+        tested = ccb.Unit("rust", "pub fn f() {}\n\n#[test]\nfn t() {}\n")
+        broken = ccb.Unit("rust", "pub fn f() -> u32 { \"no\" }\n\n#[test]\nfn t() {}\n")
+        cmds = []
+
+        def fake_run(cmd, cwd, env, timeout):
+            cmds.append(cmd)
+            lines = [{"reason": "compiler-artifact", "target": {"name": u.name}} for u in (plain, tested)]
+            lines.append({"reason": "compiler-message", "target": {"name": broken.name}, "message": {
+                "level": "error", "message": "mismatched types", "rendered": "error: mismatched types", "code": None,
+                "spans": [{"file_name": f"blocks/{broken.name}.rs", "label": None}], "children": []}})
+            return ccb.subprocess.CompletedProcess(cmd, 101, "\n".join(json.dumps(x) for x in lines), "")
+
+        rust = ccb.Rust(tmp / "cache", ROOT / "solutions" / "examples", tmp / "bin")
+        with mock.patch.object(ccb.Rust, "fetch", return_value=None), mock.patch.object(ccb, "run", fake_run):
+            rust.compile([plain])
+            self.assertEqual(len(cmds), 1)  # no test code: one cargo check, as before
+            cmds.clear()
+            rust.compile([plain, tested, broken])
+        self.assertEqual(len(cmds), 2, cmds)
+        test_args = cmds[1][cmds[1].index("check") + 1: cmds[1].index("--keep-going")]
+        # Only what has test code and compiled: `broken` is already reported.
+        self.assertEqual(test_args, ["--profile", "test", "--example", tested.name])
+        self.assertEqual((tested.status, tested.test_messages), ("ok", []))
+        self.assertEqual(broken.status, "errors")
 
 
 class NoDatabase(unittest.TestCase):
