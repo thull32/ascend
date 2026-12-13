@@ -7,7 +7,7 @@ import { useState } from "react";
 import { ApiError } from "../lib/api";
 import { PROGRAM_FILES, type ServerLanguage } from "../lib/languages";
 import type { Diagnostic, GradedSubmission, GradedTest, SubmissionCheck } from "../lib/types";
-import { cn } from "../lib/utils";
+import { cn, plural } from "../lib/utils";
 
 const CHECK_LABEL: Record<string, string> = {
   lint: "Compiler and linter warnings",
@@ -28,16 +28,33 @@ export function ProgramResults({ graded, language, onJump }: Props) {
   const diagnosticsPanel = (diagnostics.length > 0 || graded.compile_error) && (
     <Diagnostics diagnostics={diagnostics} compileError={graded.compile_error} language={language} onJump={onJump} />
   );
+  const testsPassed = graded.tests.filter((t) => t.passed).length;
+  const checksPassed = checks.filter((c) => c.passed).length;
   return (
     <div data-testid="program-results">
-      <div className="mb-2 flex flex-wrap items-center gap-3 text-sm">
-        <span className={cn("flex items-center gap-1.5 font-medium", graded.passed ? "text-success" : "text-warn")}>
-          {graded.passed ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
-          {graded.passed_count} / {graded.total_count} passed
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <span data-testid="program-verdict" className={cn("flex items-center gap-1.5 font-medium", graded.passed ? "text-success" : built ? "text-warn" : "text-danger")}>
+          {graded.passed ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
+          {headline(graded, built, testsPassed, checks.length - checksPassed)}
+        </span>
+        <span data-testid="program-counts" className="text-xs text-muted">
+          {built ? (
+            <>
+              <Count label="Tests" passed={testsPassed} total={graded.tests.length} />
+              {checks.length > 0 && (
+                <>
+                  {" · "}
+                  <Count label="Checks" passed={checksPassed} total={checks.length} />
+                </>
+              )}
+            </>
+          ) : (
+            "Tests not run"
+          )}
         </span>
         {graded.runtime_ms != null && <span className="text-xs text-muted">{Math.round(graded.runtime_ms)} ms</span>}
         <span data-testid="server-verdict" className={cn("text-xs", graded.passed ? "text-success" : "text-muted")}>
-          {graded.passed ? "Solved: saved to your progress." : "Attempt saved."}
+          {graded.passed ? "Saved to your progress." : "Attempt saved."}
         </span>
       </div>
       {!built && diagnosticsPanel}
@@ -55,6 +72,24 @@ export function ProgramResults({ graded, language, onJump }: Props) {
       </ul>
       {built && diagnosticsPanel && <div className="mt-3">{diagnosticsPanel}</div>}
     </div>
+  );
+}
+
+/** The overall statement: solved, or the first reason it is not. */
+function headline(graded: GradedSubmission, built: boolean, testsPassed: number, checksFailed: number): string {
+  if (graded.passed) return "Solved";
+  if (!built) return "Does not compile";
+  const testsFailed = graded.tests.length - testsPassed;
+  if (testsFailed > 0) return `Not solved: ${testsFailed === 1 ? "1 test fails" : `${testsFailed} tests fail`}`;
+  if (checksFailed > 0) return `Not solved: every test passes, but ${checksFailed === 1 ? "a check fails" : `${checksFailed} checks fail`}`;
+  return "Not solved";
+}
+
+function Count({ label, passed, total }: { label: string; passed: number; total: number }) {
+  return (
+    <span className={cn(passed === total ? "text-success" : "text-warn")}>
+      {label} {passed} / {total}
+    </span>
   );
 }
 
@@ -141,10 +176,6 @@ function DiagnosticItem({ d, language, onJump }: { d: Diagnostic; language: Serv
       {d.rendered && <pre className="overflow-x-auto border-t border-line/60 bg-code px-2.5 py-2 font-mono text-[11px] leading-relaxed">{d.rendered}</pre>}
     </li>
   );
-}
-
-function plural(n: number, word: string) {
-  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
 /** What to tell the learner when the server did not grade the run. Nothing
