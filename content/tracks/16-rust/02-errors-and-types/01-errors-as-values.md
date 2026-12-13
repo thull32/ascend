@@ -2,7 +2,7 @@
 slug: errors-as-values
 title: "Errors as values: Result, Option, ? and what a panic is for"
 description: Read and write ?-based Rust and say what it expands to, treat each From impl as a design decision, choose between Option and Result and the combinator that fits, and hold an unwrap/expect/panic policy a team can enforce with clippy, with the run-time cost of a panic measured.
-minutes: 57
+minutes: 55
 difficulty: medium
 tags: [rust, errors, result, option, panic, clippy, languages]
 ---
@@ -1023,8 +1023,8 @@ time_limit_ms: 3000
         Ok(p)
     }
     ```
-  options: ["It compiles: `?` wraps the error in the only variant that fits", "It fails: `?` needs `From<ParseIntError>` for `AppError`", "It compiles, then panics on input that is not a number", "It fails: `?` works only in functions that return `Option`"]
-  answer: 1
+  options: ["It compiles: `?` wraps the error in the only variant that fits", "It compiles, then panics on input that is not a number", "It fails: `?` works only in functions that return `Option`", "It fails: `?` needs `From<ParseIntError>` for `AppError`"]
+  answer: 3
   explanation: >-
     The try propagation expression returns Err(From::from(e)), so it needs a From<ParseIntError> impl for AppError, and rustc reports E0277 with the note that `?` performs a conversion using the From trait. The compiler never picks a variant by its field type; that is what writing the From impl, or map_err(AppError::Parse), decides. Nothing here panics, and `?` works on Result in a function returning Result.
 - q: |-
@@ -1059,26 +1059,26 @@ time_limit_ms: 3000
         Ok(Settings { url: url.clone(), pool, workers, timeout })
     }
     ```
-  options: ["The `ok_or`, which should be `ok_or_else` to avoid building the error", "The `map_or(Ok(10), ...)`, which should be a `match` for clarity", "The `const` unwrap, which panics if the CPU count is unknown", "The `env[\"TIMEOUT_SECS\"]`, which panics when the variable is unset"]
-  answer: 3
+  options: ["The `map_or(Ok(10), ...)`, which should be a `match` for clarity", "The `ok_or`, which should be `ok_or_else` to avoid building the error", "The `env[\"TIMEOUT_SECS\"]`, which panics when the variable is unset", "The `const` unwrap, which panics if the CPU count is unknown"]
+  answer: 2
   explanation: >-
     Indexing a HashMap panics on a missing key, so an unset environment variable crashes a function whose signature promises a Result; it should be get(...).ok_or(...)? like the first line. None of clippy's unwrap_used, expect_used, panic or indexing_slicing flags it. Building Missing("DATABASE_URL") costs nothing, so ok_or is right; map_or(Ok(10), ...) is a fine one-liner; and the const block is evaluated at compile time, where NonZeroUsize::new(1) is always Some.
 - q: >-
     A service is built with panic = "abort" in its release profile. A teammate wraps every request handler in std::panic::catch_unwind so that a panicking handler returns a 500. What happens in production when a handler panics?
-  options: ["The handler returns a 500 and the process keeps serving", "The panic hook prints, then the whole process aborts", "catch_unwind turns the abort back into an unwind for the handler", "The build fails, because catch_unwind needs the unwind strategy"]
-  answer: 1
+  options: ["The handler returns a 500 and the process keeps serving", "catch_unwind turns the abort back into an unwind for the handler", "The panic hook prints, then the whole process aborts", "The build fails, because catch_unwind needs the unwind strategy"]
+  answer: 2
   explanation: >-
     catch_unwind only catches unwinding panics. Under the abort strategy the hook runs and the process ends with SIGABRT (status 134 in a shell), so every in-flight request on the instance fails. It compiles either way, which is the trap: the same code behaves differently under the test harness, which always unwinds. Panics in handlers should be bugs fixed at the source, with errors returned as Result.
 - q: >-
     A query parameter `limit` is optional, but `limit=abc` must be rejected with an error that names the parameter. Which return type for the helper that reads it lets callers write the least code?
-  options: ["`Option<Result<u32, QueryError>>`, mapping the parse over the lookup", "`Result<Option<u32>, QueryError>`, transposing the mapped parse", "`Option<u32>`, using `.ok()` so a bad value counts as missing", "`Result<u32, QueryError>`, with the default built into the helper"]
-  answer: 1
+  options: ["`Option<u32>`, using `.ok()` so a bad value counts as missing", "`Option<Result<u32, QueryError>>`, mapping the parse over the lookup", "`Result<u32, QueryError>`, with the default built into the helper", "`Result<Option<u32>, QueryError>`, transposing the mapped parse"]
+  answer: 3
   explanation: >-
     With Result<Option<u32>, QueryError> a caller writes helper(...)?.unwrap_or(50): the error propagates and the absence stays a plain Option to default. Option<Result<...>> pushes transpose onto every caller. Using .ok() turns limit=abc into "not set", which is the silent failure the requirement forbids, and baking the default into the helper stops callers choosing different defaults.
 - q: >-
     A test returns Result<(), Box<dyn Error>> and uses `?` on a parse; a second, identical test calls .unwrap() instead. Both fail on the same bad input. How do their failure reports differ?
-  options: ["Both report the error and the line where it occurred", "Only the unwrap test reports the file, line and column", "Only the `?` test reports the error's value and its type", "Only the `?` test reports the line; unwrap reports a std line"]
-  answer: 1
+  options: ["Only the unwrap test reports the file, line and column", "Both report the error and the line where it occurred", "Only the `?` test reports the line; unwrap reports a std line", "Only the `?` test reports the error's value and its type"]
+  answer: 0
   explanation: >-
     A test that returns Err prints `Error:` with the error's Debug output and no location, because a returned value carries none. unwrap is #[track_caller], so its panic message names the test's own file, line and column, plus the same Debug output. That is why clippy offers allow-unwrap-in-tests: in tests, a panic is the better failure report.
 ```
