@@ -1,6 +1,7 @@
 package worker_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -23,9 +24,10 @@ import (
 // the test can inspect: a fake server would only test the fake.
 
 type harness struct {
-	store *memstore.Store
-	url   string
-	queue string
+	store  *memstore.Store
+	url    string
+	queue  string
+	logger *slog.Logger // the worker's; discard unless a test reads it
 }
 
 func newHarness(t *testing.T, wrap func(http.Handler) http.Handler) *harness {
@@ -37,7 +39,7 @@ func newHarness(t *testing.T, wrap func(http.Handler) http.Handler) *harness {
 	}
 	ts := httptest.NewServer(h)
 	t.Cleanup(ts.Close)
-	return &harness{store: store, url: ts.URL, queue: "work"}
+	return &harness{store: store, url: ts.URL, queue: "work", logger: discard}
 }
 
 var discard = slog.New(slog.DiscardHandler)
@@ -64,7 +66,7 @@ func (h *harness) start(t *testing.T, cfg worker.Config) (stop func() time.Durat
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		worker.New(cfg, http.DefaultClient, discard).Run(ctx)
+		worker.New(cfg, http.DefaultClient, h.logger).Run(ctx)
 	}()
 	stopped := false
 	stop = func() time.Duration {
@@ -174,6 +176,8 @@ func TestDrainLetsRunningJobsFinish(t *testing.T) {
 
 func TestShutdownTimeoutCancelsJobs(t *testing.T) {
 	h := newHarness(t, nil)
+	var logs bytes.Buffer // read only after Run has returned
+	h.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	id := h.enqueue(t, `{"kind":"sleep","ms":60000}`, 1)
 	stop := h.start(t, worker.Config{Concurrency: 1, ShutdownTimeout: 50 * time.Millisecond})
 	h.wait(t, id, job.Running)
@@ -183,6 +187,9 @@ func TestShutdownTimeoutCancelsJobs(t *testing.T) {
 	}
 	if j, _ := h.store.Get(t.Context(), id); j.State != job.Running {
 		t.Errorf("a cancelled job is %s, want running: left to its lease, not reported", j.State)
+	}
+	if want := `"cause":"the shutdown timeout ran out"`; !strings.Contains(logs.String(), want) {
+		t.Errorf("the cancelled job's log does not say why (%s):\n%s", want, logs.String())
 	}
 }
 

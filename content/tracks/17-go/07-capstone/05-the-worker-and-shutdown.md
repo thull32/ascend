@@ -201,8 +201,8 @@ Stop here until `make test` is clean under `-race` and `make conformance M=m4` p
 ```go repo:capstones/go/reference/internal/worker/worker.go
 // Jobs outlive ctx: cancelling it only stops the claiming. They stop
 // when they finish, or when the drain below times out.
-jobCtx, cancelJobs := context.WithCancel(context.WithoutCancel(ctx))
-defer cancelJobs()
+jobCtx, cancelJobs := context.WithCancelCause(context.WithoutCancel(ctx))
+defer cancelJobs(nil)
 ```
 
 **The bound is taken before the claim.**
@@ -247,7 +247,7 @@ drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.Shutdo
 defer cancel()
 if err := slots.Acquire(drainCtx, int64(w.cfg.Concurrency)); err != nil {
 	w.logger.Warn("drain timed out: cancelling running jobs, which are left to their leases")
-	cancelJobs()
+	cancelJobs(errShutdownTimeout)
 }
 running.Wait()
 ```
@@ -277,7 +277,7 @@ func (w *Worker) process(ctx context.Context, j claimedJob) {
 	}
 ```
 
-`WithCancelCause` (Go 1.20) is what lets one `stopped` check cover both reasons a job ends early, and lets the log say which: the heartbeat cancels with `errLeaseLost`, so the line reads `"cause":"lease lost"`. The drain's `cancelJobs` passes no cause, so a job cut off at shutdown logs only `"context canceled"`; a `WithCancelCause` on `jobCtx` as well would name the shutdown timeout, a small improvement to note in your review.
+`WithCancelCause` (Go 1.20) is what lets one `stopped` check cover both reasons a job ends early, and lets the log say which: the heartbeat cancels with `errLeaseLost`, so the line reads `"cause":"lease lost"`. The drain does the same one level up: `jobCtx` is a `WithCancelCause` too, and `cancelJobs(errShutdownTimeout)` makes a job cut off at shutdown log `"cause":"the shutdown timeout ran out"` where a plain cancel would have left only `"context canceled"`, which tells whoever reads the log nothing about why.
 
 **The server's order, with one goroutine and one escape hatch.**
 
@@ -304,7 +304,7 @@ return nil
 exit 0 after 3.016071008 s
 …"msg":"draining: waiting for running jobs",…,"timeout":"3s"}
 …"msg":"drain timed out: cancelling running jobs, which are left to their leases",…}
-…"msg":"job cancelled",…,"cause":"context canceled"}
+…"msg":"job cancelled",…,"cause":"the shutdown timeout ran out"}
 ```
 
 Calling `stop()` after the first signal would let an impatient operator kill the process at once, at the price of a non-zero exit and jobs cut off mid-run; the reference trades that control for a guaranteed exit 0 within the timeout, which is what the spec asks. Second, the server closes its listener the moment the signal arrives. Behind a Kubernetes Service, endpoints are removed at the same time as the signal is sent, so the lesson's order fails readiness first and keeps serving for a few seconds. The spec requires the immediate close (its suite checks for refused connections), so the reference is right for the spec; in a cluster you would add the grace period, or a `preStop` sleep, and say so in the spec.

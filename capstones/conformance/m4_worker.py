@@ -13,6 +13,7 @@ import unittest
 
 from harness import (JobqCase, PgProxy, background, connection_refused, free_port, parse_time,
                      start_server, start_worker, unique)
+from harness import setUpModule  # noqa: F401 (unittest calls it: is a server running?)
 
 
 class WorkerCase(JobqCase):
@@ -126,10 +127,10 @@ class HeartbeatTest(WorkerCase):
                            "heartbeats move lease_expires_at forward")
         self.assertJob(self.finished(job), state="succeeded", attempt=1)
 
-    def test_survives_losing_a_lease(self):
+    def test_gives_up_a_job_whose_lease_it_lost(self):
         queue = unique()
         proc = self.worker(queue, JOBQ_LEASE_SECONDS=1, JOBQ_CONCURRENCY=1)
-        job = self.new_job(queue, {"kind": "sleep", "ms": 3000})
+        job = self.new_job(queue, {"kind": "sleep", "ms": 30000})
         self.wait_for_state(job["id"], "running")
         proc.signal(signal.SIGSTOP)  # the worker freezes: no heartbeats
         try:
@@ -137,10 +138,16 @@ class HeartbeatTest(WorkerCase):
             stolen = self.claim_one(queue, "thief", 60)
         finally:
             proc.signal(signal.SIGCONT)
+        resumed = time.monotonic()
         self.assertJob(stolen, id=job["id"], attempt=2)
-        # The worker's next heartbeat is refused; it must give the job up and free its only slot.
+        # The worker's next heartbeat, a third of a lease away, is refused: it must cancel the
+        # 30 s sleep and free its only slot, so the next job runs at once. A worker that ignores
+        # lease_lost holds the slot until the sleep ends, and the echo waits for it.
         echo = self.new_job(queue, {"kind": "echo", "value": 1})
-        self.assertJob(self.finished(echo, 10), state="succeeded", result=1)
+        self.assertJob(self.finished(echo, 30), state="succeeded", result=1)
+        took = time.monotonic() - resumed
+        self.assertLess(took, 5, f"the worker freed its slot {took:.1f}s after its lease was lost: on a heartbeat "
+                                 "answered 409 lease_lost it must cancel the job (SPEC.md, The worker)")
         self.assertJob(self.ok(self.client.job(job["id"])), state="running", worker="thief", attempt=2)
         self.assertTrue(proc.alive(), "the worker survives a lost lease")
 

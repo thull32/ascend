@@ -274,8 +274,12 @@ func testLifecycle(t *testing.T, s api.Store, backoff time.Duration) {
 	}
 }
 
-// testConcurrentClaims checks the two promises of concurrent claims: no job
-// goes to two of them, and none waits for another and comes back short.
+// testConcurrentClaims checks what concurrent claims can be seen to do from
+// their results: no job goes to two of them, and none comes back short while
+// enough jobs are ready. It cannot tell whether a claim waited for another's
+// row locks (Postgres refills a LIMIT after a lock wait, so plain FOR UPDATE
+// also returns full batches): the conformance suite's m3 SkipLockedTest
+// checks that, by timing claims while another server's claim holds locks.
 func testConcurrentClaims(t *testing.T, s api.Store, _ time.Duration) {
 	ctx := t.Context()
 	queue := newQueue()
@@ -306,7 +310,7 @@ func testConcurrentClaims(t *testing.T, s api.Store, _ time.Duration) {
 				t.Fatalf("round %d: Claim() error: %v", round, errs[i])
 			}
 			if len(claimed) != limit {
-				t.Errorf("round %d: a Claim(limit %d) among %d concurrent ones returned %d jobs, want %d: claims must skip, not wait for, jobs another claim holds",
+				t.Errorf("round %d: a Claim(limit %d) among %d concurrent ones returned %d jobs, want %d: with enough jobs ready, a claim must not come back short because others hold some",
 					round, limit, claimers, len(claimed), limit)
 			}
 			for _, j := range claimed {

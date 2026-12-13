@@ -13,6 +13,7 @@ import uuid
 
 from harness import (JobqCase, PgProxy, find_key, free_port, level_of, run_to_exit, start_server, start_worker,
                      unique)
+from harness import setUpModule  # noqa: F401 (unittest calls it: is a server running?)
 
 SAMPLE_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)(?:\s+\d+)?$")
 LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
@@ -120,8 +121,14 @@ class LogTest(JobqCase):
         def logged():
             return [r for r in proc.log_records() if rid in find_key(r, "request_id")]
 
-        lines = self.wait_until(logged, 5, f"no log line carries request_id {rid!r}:\n{proc.output()}")
-        self.assertTrue(lines)
+        def access_logged():
+            return [r for r in logged()
+                    if any(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+                           for v in find_key(r, "duration_ms"))]
+
+        self.wait_until(logged, 5, f"no log line carries request_id {rid!r}:\n{proc.output()}")
+        self.wait_until(access_logged, 5, f"the access log line of request {rid!r} has no duration_ms number "
+                                          f"(SPEC.md, Logs):\n{proc.output()}")
         for rec in proc.log_records():
             self.assertIn(level_of(rec), ("debug", "info", "warn", "warning", "error"),
                           f"every log line has a level: {rec}")
@@ -174,7 +181,6 @@ class ConfigTest(JobqCase):
     def test_server_refuses_bad_configuration(self):
         self.need("DATABASE_URL")
         url = os.environ["DATABASE_URL"]
-        good = {"DATABASE_URL": url, "JOBQ_ADDR": f"127.0.0.1:{free_port()}"}
         cases = [
             ("DATABASE_URL", None),
             ("JOBQ_ADDR", "nonsense"),
@@ -188,6 +194,8 @@ class ConfigTest(JobqCase):
         ]
         for name, value in cases:
             with self.subTest(f"{name}={value!r}"):
+                # A port of its own: a server that wrongly starts must not hold the next one's.
+                good = {"DATABASE_URL": url, "JOBQ_ADDR": f"127.0.0.1:{free_port()}"}
                 self.assertRefused("JOBQ_SERVER_CMD", {**good, name: value}, name)
 
     def test_server_never_prints_the_password(self):
@@ -204,7 +212,7 @@ class ConfigTest(JobqCase):
         self.assertNotIn(secret, output, f"the message must not print the database password:\n{output}")
 
     def test_worker_refuses_bad_configuration(self):
-        good = {"JOBQ_URL": "http://127.0.0.1:18299", "JOBQ_QUEUE": unique()}
+        good = {"JOBQ_URL": f"http://127.0.0.1:{free_port()}", "JOBQ_QUEUE": unique()}
         cases = [
             ("JOBQ_URL", None),
             ("JOBQ_URL", "not a url"),

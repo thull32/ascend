@@ -1,6 +1,6 @@
 # jobq in Rust. `make help` lists the targets.
 #
-# The database is the one in ../../docker-compose.yml (`make db`); point
+# The database is the one in docker-compose.yml (`make db`); point
 # DATABASE_URL elsewhere to use another. Targets that run the programs build
 # them first, in release mode.
 
@@ -8,7 +8,11 @@ DATABASE_URL ?= postgres://jobq:jobq@127.0.0.1:5440/jobq
 JOBQ_ADDR ?= 127.0.0.1:8080
 QUEUE ?= default
 M ?= m2
-CONFORMANCE := ../../conformance
+# The suite and the compose file: beside this Makefile when the project was
+# copied out with them, else two directories up, where they sit in Ascend's
+# repository. Either can be set on the command line.
+CONFORMANCE ?= $(if $(wildcard conformance/harness.py),conformance,../../conformance)
+COMPOSE_FILE ?= $(if $(wildcard docker-compose.yml),docker-compose.yml,../../docker-compose.yml)
 BIN := $(abspath target/release)
 
 .PHONY: help build test lint fmt check run worker db conformance image clean
@@ -37,8 +41,8 @@ run: build ## run the server on JOBQ_ADDR against DATABASE_URL
 worker: build ## run a worker on QUEUE against the server on JOBQ_ADDR
 	JOBQ_URL='http://$(JOBQ_ADDR)' JOBQ_QUEUE='$(QUEUE)' $(BIN)/jobq-worker
 
-db: ## start Postgres from ../../docker-compose.yml
-	docker compose -f ../../docker-compose.yml up -d --wait
+db: ## start Postgres from docker-compose.yml
+	docker compose -f $(COMPOSE_FILE) up -d --wait
 
 conformance: build ## run conformance milestone M (m2..m5) against the server `make run` started
 	cd $(CONFORMANCE) && JOBQ_URL='http://$(JOBQ_ADDR)' JOBQ_BACKOFF_SCALE_MS=20 \

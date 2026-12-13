@@ -24,7 +24,8 @@ func main() {
 // error only if the server could not start or stopped by itself.
 //
 // Milestone 2: serve api.New(memstore.New(...), logger) on JOBQ_ADDR with an
-// http.Server. Milestone 3: connect to DATABASE_URL, apply the migrations and
+// http.Server, backing off from JOBQ_BACKOFF_SCALE_MS (read with getenv; the
+// starter README lists which variables each milestone needs). Milestone 3: connect to DATABASE_URL, apply the migrations and
 // use pgstore. Milestone 4: on ctx's cancellation, shut down as SPEC.md says.
 // Milestone 5: read and validate every variable with package env, and log
 // JSON to stdout.

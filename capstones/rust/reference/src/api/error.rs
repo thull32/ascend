@@ -113,7 +113,10 @@ impl IntoResponse for ApiError {
 }
 
 /// Answers a request whose handler panicked, for `CatchPanicLayer`. A panic
-/// is a bug: the client gets a 500, and the log gets the panic's message.
+/// is a bug: the client gets a 500 with the fixed message, and `observe` logs
+/// the panic's message, location and backtrace once, from the response's
+/// report. (The location and backtrace come from the panic hook that `main`
+/// installs, `telemetry::install_panic_hook`; without it, the message alone.)
 pub(super) fn panicked(payload: Box<dyn Any + Send + 'static>) -> Response {
     let message = match payload.downcast::<String>() {
         Ok(message) => *message,
@@ -122,5 +125,6 @@ pub(super) fn panicked(payload: Box<dyn Any + Send + 'static>) -> Response {
             .map_or("(no message)", |s| s)
             .to_owned(),
     };
-    ApiError::Panicked(message).into_response()
+    let trace = crate::telemetry::take_request_panic().unwrap_or_default();
+    ApiError::Panicked(format!("{message}{trace}")).into_response()
 }

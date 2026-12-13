@@ -13,6 +13,21 @@ conformance suite). `make help` lists the targets.
 The starter compiles and passes clippy as it is (`make lint`), thanks to an allowance at the top of
 `src/lib.rs` for unwritten code. Delete it when the last `todo!()` is gone.
 
+Each milestone's checks need only that milestone's work and the earlier ones'. They do start your
+programs with environment variables, though, so read each variable as you reach it, plainly
+(`std::env::var` with SPEC.md's default); milestone 5 gathers them into `src/config.rs`, validates
+them and reports bad values:
+
+| From milestone | Server | Worker |
+|---|---|---|
+| 2 | `JOBQ_ADDR`, `JOBQ_BACKOFF_SCALE_MS` (the suite expects 20; `make run` sets it) | |
+| 3 | `DATABASE_URL`, `JOBQ_DB_TIMEOUT_MS` | |
+| 4 | `JOBQ_SHUTDOWN_TIMEOUT_MS` | `JOBQ_URL`, `JOBQ_QUEUE`, `JOBQ_WORKER_ID`, `JOBQ_CONCURRENCY`, `JOBQ_LEASE_SECONDS`, `JOBQ_POLL_MS`, `JOBQ_SHUTDOWN_TIMEOUT_MS` |
+| 5 | `JOBQ_LOG_LEVEL`; every variable validated | `JOBQ_LOG_LEVEL`; every variable validated |
+
+`src/api/metrics.rs`'s `Metrics` is an empty value until milestone 5, so that the router can hold
+one from milestone 2.
+
 The lessons named below are those of the track "Rust, Idiomatically", by module and lesson.
 
 ## Milestone 1: domain and errors
@@ -42,8 +57,9 @@ memory.
 - `src/api.rs` and `src/api/`: the router, the handlers, a JSON body extractor that checks in the
   spec's order (415, 413, 400, then 404), `ApiError` and its `IntoResponse`, the one place where
   errors become statuses, and the request id half of `observe`.
-- `src/main.rs`: serve `api::router(MemoryStore::new(...), ...)` on `127.0.0.1:8080` with
-  `axum::serve`. (SPEC.md makes `DATABASE_URL` required; at this milestone, ignore it.)
+- `src/main.rs`: serve `api::router(MemoryStore::new(...), ...)` on `JOBQ_ADDR` (default
+  `127.0.0.1:8080`), with the backoff base from `JOBQ_BACKOFF_SCALE_MS`, using `axum::serve`.
+  (SPEC.md makes `DATABASE_URL` required; at this milestone, ignore it.)
 
 Done when `make run` in one terminal and `make conformance M=m2` in another pass. Write handler tests
 of your own with `tower::ServiceExt::oneshot` as you go: they are faster than the suite.
@@ -94,7 +110,10 @@ test and a profile.
 
 - `src/config.rs`: both programs' configuration, validated at start-up.
 - `src/telemetry.rs` and the rest of `src/api/observe.rs`: JSON logs with request ids, access logs,
-  5xx logged once at level error.
+  5xx logged once at level error. A handler's panic is one of those 5xx: add a panic net to the
+  router (`tower_http::catch_panic::CatchPanicLayer`, inside `observe` so that it still sees the
+  request) that answers 500 `internal`, and have the panic logged once, with its location and
+  backtrace, under the request's id.
 - `src/api/metrics.rs` and `GET /metrics`.
 - `Dockerfile`: already written; check that `make image` builds and runs.
 - A load test (`../../conformance/`'s load generator, or your own) and a profile of the server under

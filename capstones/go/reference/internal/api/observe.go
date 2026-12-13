@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +14,7 @@ import (
 )
 
 // observe gives every request an id, then records its outcome in the metrics
-// and the access log.
+// and the access log, even when the handler panics (see serve).
 func (s *Server) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -24,7 +26,7 @@ func (s *Server) observe(next http.Handler) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 
-		next.ServeHTTP(rec, r)
+		aborted := s.serve(next, rec, r)
 
 		route := routeLabel(r.Pattern) // set by the mux as it routed r
 		elapsed := time.Since(start)
@@ -35,9 +37,48 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			slog.String("path", r.URL.Path),
 			slog.String("route", route),
 			slog.Int("status", rec.status),
-			slog.Duration("duration", elapsed),
+			// Milliseconds as a number, rather than slog's integer
+			// nanoseconds for a Duration: what a person or a query reads.
+			slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),
 		)
+		if aborted {
+			// The response is half sent: drop the connection, as net/http
+			// does for a panic, without its log line (ours is written).
+			panic(http.ErrAbortHandler)
+		}
 	})
+}
+
+// serve runs next, and turns a panic in it into a failure like any other:
+// a 500 with the API's fixed message, logged once at level error with the
+// panic's value and stack under the request's id. net/http would recover the
+// panic too, but only to drop the connection with a line on its own logger:
+// no response, no access log, no metric.
+//
+// If the handler had already started its response, no 500 can be sent:
+// serve reports aborted, and observe drops the connection once it has
+// recorded the request. A handler that panics with http.ErrAbortHandler asks
+// for exactly that drop, silently, so that panic is passed on untouched.
+func (s *Server) serve(next http.Handler, w *statusRecorder, r *http.Request) (aborted bool) {
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		if v == http.ErrAbortHandler {
+			panic(v)
+		}
+		err := fmt.Errorf("handler panicked: %v\n%s", v, debug.Stack())
+		if !w.started {
+			s.writeError(w, r, err) // logs it, as it logs every 5xx
+			return
+		}
+		s.logger.LogAttrs(r.Context(), slog.LevelError, "request failed",
+			slog.Int("status", w.status), slog.String("error", err.Error()))
+		aborted = true
+	}()
+	next.ServeHTTP(w, r)
+	return false
 }
 
 // routeLabel turns the mux pattern that matched a request into the route
@@ -53,15 +94,22 @@ func routeLabel(pattern string) string {
 	return pattern
 }
 
-// statusRecorder remembers the status a handler wrote.
+// statusRecorder remembers the status a handler wrote, and whether it has
+// started its response.
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status  int
+	started bool
 }
 
 func (r *statusRecorder) WriteHeader(status int) {
-	r.status = status
+	r.status, r.started = status, true
 	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	r.started = true // a Write without WriteHeader sends 200
+	return r.ResponseWriter.Write(b)
 }
 
 // Unwrap lets http.ResponseController reach the connection's own writer.

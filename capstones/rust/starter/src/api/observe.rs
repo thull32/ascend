@@ -16,7 +16,9 @@ use crate::store::Store;
 /// 5: run the request in a span that carries the id, so that every log line
 /// written while serving it has it; count it in the metrics by route
 /// template (`MatchedPath`, or `unmatched`); write one access log line; and
-/// log a 5xx's detail at level error.
+/// log a 5xx's detail at level error. A handler's panic is such a 5xx too:
+/// the router's panic net, a layer inside this one, turns it into a 500, so
+/// this middleware still logs and counts the request.
 pub(super) async fn observe<S: Store>(
     State(app): State<Arc<App<S>>>,
     req: Request,
