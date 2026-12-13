@@ -225,7 +225,9 @@ jobs:
     # logs, secure cookies, strict content), and the build service that
     # compiles learners' Rust and Go (ops/builder/Dockerfile). A debug build
     # would miss anything that only differs there.
-    name: Production images (build, end-to-end, graceful stop)
+    # The name is a required status check in main's branch protection: renaming it
+    # blocks every pull request until the rule is changed to match.
+    name: Production image (build, end-to-end, graceful stop)
     runs-on: ubuntu-latest
     needs: [rust, web]
     services:
