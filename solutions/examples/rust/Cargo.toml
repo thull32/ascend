@@ -42,5 +42,7 @@ itertools = "0.15"
 rayon = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# Benchmarks in the performance lesson (default features: plots and rayon).
+criterion = "0.8"
 
 [workspace]
