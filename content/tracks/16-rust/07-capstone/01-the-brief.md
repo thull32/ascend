@@ -65,21 +65,21 @@ git clone --depth 1 --filter=blob:none --sparse https://github.com/thull32/ascen
 cd ascend && git sparse-checkout set capstones && cd ..
 
 mkdir jobq && cd jobq && git init -q
+cp -r ../ascend/capstones/rust/starter/. .
 cp -r ../ascend/capstones/{SPEC.md,docker-compose.yml,conformance} .
-mkdir rust && cp -r ../ascend/capstones/rust/starter rust/jobq
-printf '__pycache__/\n' > .gitignore
+printf '__pycache__/\n' >> .gitignore
 git add -A && git commit -qm "jobq: the Rust starter, the spec and the conformance suite"
 ```
 
 ```text
- rust/jobq/src/worker/client.rs            |  113 ++
- rust/jobq/src/worker/kinds.rs             |   18 +
- 42 files changed, 7373 insertions(+)
+ src/worker/client.rs            |  113 ++
+ src/worker/kinds.rs             |   18 +
+ 41 files changed, 7525 insertions(+)
 ```
 
-The project sits two directories below the spec on purpose. Its `Makefile` finds the suite at `../../conformance` and the compose file at `../../docker-compose.yml`, the same layout as upstream, so every target works unchanged. Keep the clone of `ascend` beside your repository: the reference lives in it, at `ascend/capstones/rust/reference`, where you can run it without reading it.
+This is the flat layout, and the one to use: the crate at the root of your repository, the spec, the suite and the compose file beside its `Cargo.toml`. The `Makefile` looks for `conformance/` and `docker-compose.yml` beside itself first and two directories up second (where they sit in Ascend's own repository), so every target works in either layout without editing, and `make CONFORMANCE=… COMPOSE_FILE=…` overrides both. The starter's `.gitignore` already ignores `/target`; the `printf` adds the suite's Python cache. Keep the clone of `ascend` beside your repository: the reference lives in it, at `ascend/capstones/rust/reference`, where you can run it without reading it.
 
-`make help` in `rust/jobq` lists the targets every project shares (`build test lint fmt check run worker db conformance image clean`). `make db` starts Postgres 17 from the compose file on `127.0.0.1:5440` (user, password and database `jobq`) and waits for its health check. Start it now: the reference needs it from its first run (your own code only from milestone 3), and the `Makefile`'s default `DATABASE_URL` already points at it. The machine these transcripts come from runs a Postgres 17 of its own on another port, so they were taken with `DATABASE_URL` and `JOBQ_ADDR` set on the command line; long paths in the output are cut with `…`.
+`make help` lists the targets every project shares (`build test lint fmt check run worker db conformance image clean`). `make db` starts Postgres 17 from the compose file on `127.0.0.1:5440` (user, password and database `jobq`) and waits for its health check. Start it now: the reference needs it from its first run (your own code only from milestone 3), and the `Makefile`'s default `DATABASE_URL` already points at it. The machine these transcripts come from runs a Postgres 17 of its own on another port, so they were taken with `DATABASE_URL` and `JOBQ_ADDR` set on the command line; long paths in the output are cut with `…`.
 
 ## First contact
 
@@ -92,7 +92,7 @@ for m in m2 m3 m4 m5; do make conformance M=$m; done    # terminal 2
 ```
 
 ```text
-{"timestamp":"2026-12-13T13:49:42.701380Z","level":"INFO","message":"listening","addr":"127.0.0.1:18600","target":"jobq"}
+{"timestamp":"2026-12-13T15:17:47.636149Z","level":"INFO","message":"listening","addr":"127.0.0.1:18600","target":"jobq"}
 ```
 
 ```text
@@ -100,25 +100,25 @@ for m in m2 m3 m4 m5; do make conformance M=$m; done    # terminal 2
 test_last_error_survives_success (m2_http.BackoffTest.test_last_error_survives_success) ... ok
 test_retry_backs_off_exponentially (m2_http.BackoffTest.test_retry_backs_off_exponentially) ... ok
 …
-Ran 52 tests in 3.018s
+Ran 52 tests in 4.662s
 
 OK
 …
-Ran 8 tests in 10.441s
+Ran 8 tests in 16.218s
 …
-Ran 16 tests in 10.756s
+Ran 16 tests in 11.097s
 …
-Ran 9 tests in 4.540s
+Ran 9 tests in 4.665s
 
 OK
 ```
 
-That is 85 tests in under half a minute. Milestone 2's tests only speak HTTP to the server you started. From milestone 3 on, the suite also starts servers and workers of its own from the built binaries (`JOBQ_SERVER_CMD`, `JOBQ_WORKER_CMD`, which the `Makefile` sets), puts a TCP proxy between them and Postgres so it can make the database hang or vanish, and sends SIGTERM, SIGINT and SIGSTOP. The suite's README asks for built binaries there, not `cargo run`, because it judges how the process it started handles a signal and exits.
+That is 85 tests in well under a minute. Milestone 2's tests only speak HTTP to the server you started. From milestone 3 on, the suite also starts servers and workers of its own from the built binaries (`JOBQ_SERVER_CMD`, `JOBQ_WORKER_CMD`, which the `Makefile` sets), puts a TCP proxy between them and Postgres so it can make the database hang or vanish, and sends SIGTERM, SIGINT, SIGKILL and SIGSTOP. Its README asks for built binaries, not `cargo run`: on Linux and macOS cargo does hand the signal on (it replaces itself with your program), but it compiles first whenever anything changed, the suite gives a server 30 s to answer, and a failed build exits with cargo's status, not your program's.
 
 Now your own project, untouched. The starter compiles and its lint passes; its milestone-1 tests do not, and its server does not start:
 
 ```bash
-cd ../../../../jobq/rust/jobq
+cd ../../../../jobq
 make lint
 cargo test --lib
 make run
@@ -128,14 +128,14 @@ make run
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 …
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 23.94s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 21.94s
 …
 test result: FAILED. 0 passed; 22 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 …
-thread 'main' (352176) panicked at src/main.rs:18:5:
+thread 'main' (1142155) panicked at src/main.rs:18:5:
 not yet implemented: milestones 2 to 5: configuration, logs, store, listener, serve, shut down
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-make: *** [Makefile:35: run] Error 101
+make: *** [Makefile:39: run] Error 101
 ```
 
 And the suite, with nothing listening:
@@ -145,17 +145,46 @@ make conformance M=m2
 ```
 
 ```text
-setUpClass (m2_http.BackoffTest) ... skipped 'no jobq server at JOBQ_URL=http://127.0.0.1:18600 (timed out); start one first (see README.md)'
-…
-setUpClass (m2_http.ValidationTest) ... skipped 'no jobq server at JOBQ_URL=http://127.0.0.1:18600 (timed out); start one first (see README.md)'
+setUpModule (m2_http) ... ERROR
+
+======================================================================
+ERROR: setUpModule (m2_http)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "…/jobq/conformance/harness.py", line 286, in setUpModule
+    raise AssertionError(_server_problem)
+AssertionError: no jobq server answers at JOBQ_URL=http://127.0.0.1:18600 (TimeoutError: timed out).
+The suite tests a running server: start yours first, with JOBQ_BACKOFF_SCALE_MS=20 (in your project, `make run` in another terminal), or set JOBQ_URL to where it listens. If it was started and is not listening, it may have exited at start-up: look at its output.
 
 ----------------------------------------------------------------------
-Ran 0 tests in 36.169s
+Ran 0 tests in 2.005s
 
-OK (skipped=12)
+FAILED (errors=1)
+make: *** [Makefile:48: conformance] Error 1
 ```
 
-Read the last line twice. `OK` with `Ran 0 tests` means nothing was checked, and `make` exits 0. If your server crashed at start-up, this is what a hurried glance mistakes for a pass. (On this machine a closed port times out after 3 s instead of refusing, which is why the run took 36 s; on yours it will probably say the connection was refused.)
+One error, before any test, and a non-zero exit, so a server that died at start-up can never look like a pass. Read the message's last sentence when you see it with `make run` in the other terminal: the server you think is running is not. (On this machine a closed port times out instead of refusing; on yours it will probably say `ConnectionRefusedError`.)
+
+There is a quieter way to test less than you think. Tests that start servers and workers of their own need `JOBQ_SERVER_CMD`, `JOBQ_WORKER_CMD` and `DATABASE_URL`; `make conformance` sets all three, but if you run a file by hand to iterate faster and leave one out, those tests are skipped, and the run still says `OK`. The suite ends such a run with a summary that names what was skipped and why. Here is milestone 3 run by hand against the reference with only `JOBQ_URL` set:
+
+```bash
+cd conformance && JOBQ_URL=http://127.0.0.1:8080 python3 -m unittest m3_store
+```
+
+```text
+....ssss
+----------------------------------------------------------------------
+Ran 8 tests in 3.417s
+
+OK (skipped=4)
+
+jobq conformance: tests were SKIPPED because these variables are not set:
+  DATABASE_URL, the Postgres URL for the servers the suite starts itself: needed by 4 tests, e.g. m3_store.DatabaseTimeoutTest.test_a_hung_database_is_503_within_the_timeout
+  JOBQ_SERVER_CMD, the command that starts your server, a built binary: needed by 4 tests, e.g. m3_store.DatabaseTimeoutTest.test_a_hung_database_is_503_within_the_timeout
+Set them to run those tests (see README.md); JOBQ_REQUIRE_ALL=1 makes a missing one fail.
+```
+
+Half of milestone 3, including the `SKIP LOCKED` and restart tests, did not run. A milestone counts as passed only when nothing in it was skipped; with `JOBQ_REQUIRE_ALL=1` in the environment (CI sets it), the same command reports four failures and exits 1 instead.
 
 ### The starter's lint allowance
 
@@ -171,7 +200,7 @@ The starter's `Cargo.toml` has strict lints: clippy's `pedantic` group, `unwrap_
 )]
 ```
 
-Deleted on the untouched starter, `make lint` fails with 178 errors: 60 for `todo`, most of the rest for unused variables, nine for arguments passed by value and not consumed, and a dozen items never used. The allowance exists so that the skeleton builds and you can run the tests from the first minute. It goes when the last `todo!()` does, at the end of milestone 5, and "lint clean without it" is part of that milestone's definition of done. You need not wait that long for the modules you have finished: once milestone 1 passes, move the allowance from `lib.rs` into the modules that still have `todo!()`s, as an inner `#![allow(...)]` at the top of each file, so finished code is held to the full bar while the rest is not.
+Deleted on the untouched starter, `make lint` fails with 177 errors: 59 for `todo`, 99 for unused variables, nine for arguments passed by value and not consumed, and ten items never used. The allowance exists so that the skeleton builds and you can run the tests from the first minute. It goes when the last `todo!()` does, at the end of milestone 5, and "lint clean without it" is part of that milestone's definition of done. You need not wait that long for the modules you have finished: once milestone 1 passes, move the allowance from `lib.rs` into the modules that still have `todo!()`s, as an inner `#![allow(...)]` at the top of each file, so finished code is held to the full bar while the rest is not.
 
 ## The five milestones
 
@@ -183,7 +212,7 @@ Deleted on the untouched starter, `make lint` fails with 178 errors: 60 for `tod
 | 4 | The worker (bounded concurrency, heartbeats, cancellation) and graceful shutdown of both programs | `make conformance M=m4` (16 tests) | Concurrency and async; Services in Rust | 10–14 h |
 | 5 | JSON logs, metrics, configuration validation, readiness, the image, a load test and a profile | `make conformance M=m5` (9 tests), plus your write-up | Services in Rust; Tooling and production | 8–12 h |
 
-The hours are an estimate for someone who has done this track's exercises, building carefully and writing tests as they go; your first Postgres store may take longer, your fifth handler much less. Forty to sixty hours in all is a fair expectation. The order matters: each milestone uses the last one's types unchanged, which is why milestone 1 has no I/O at all. The lessons are [the domain and its errors](/learn/rust/capstone/domain-and-errors), [the HTTP API](/learn/rust/capstone/the-http-api), [the Postgres store](/learn/rust/capstone/the-postgres-store), [the worker and shutdown](/learn/rust/capstone/the-worker-and-shutdown) and [production readiness](/learn/rust/capstone/production-readiness). The starter's `README.md` lists, per milestone, the files to write and the lessons of this track that apply.
+The hours are an estimate for someone who has done this track's exercises, building carefully and writing tests as they go; your first Postgres store may take longer, your fifth handler much less. Forty to sixty hours in all is a fair expectation. The order matters: each milestone uses the last one's types unchanged, which is why milestone 1 has no I/O at all. The lessons are [the domain and its errors](/learn/rust/capstone/domain-and-errors), [the HTTP API](/learn/rust/capstone/the-http-api), [the Postgres store](/learn/rust/capstone/the-postgres-store), [the worker and shutdown](/learn/rust/capstone/the-worker-and-shutdown) and [production readiness](/learn/rust/capstone/production-readiness). The starter's `README.md` lists, per milestone, the files to write and the lessons of this track that apply, and has a table of the environment variables each milestone's checks start your programs with: from milestone 2, `JOBQ_ADDR` and `JOBQ_BACKOFF_SCALE_MS`; read each plainly as you reach it, and leave validating them all to milestone 5.
 
 ## How to use the reference
 
@@ -199,18 +228,16 @@ Differences are not automatically mistakes. The reference is one good answer; ea
 
 A milestone is done when three things are true.
 
-- **The suite is green ten times in a row**, not once. The tests of milestones 3 and 4 race claims against each other, signal processes and time leases; a bug that shows one run in five is a bug. A loop that stops at the first failure, and counts a run that checked nothing as one:
+- **The suite is green ten times in a row**, not once. The tests of milestones 3 and 4 race claims against each other, signal processes and time leases; a bug that shows one run in five is a bug. A loop that stops at the first failure and keeps that run's output:
 
 ```bash
 for i in $(seq 10); do
-  for m in m2 m3 m4 m5; do
-    out=$(make conformance M=$m 2>&1) && ! grep -q "Ran 0 tests" <<<"$out" || { echo "run $i: $m failed"; break 2; }
-  done
+  for m in m2 m3 m4 m5; do make conformance M=$m >/tmp/jobq-last-run.log 2>&1 || { echo "run $i: $m failed"; break 2; }; done
   echo "run $i: green"
 done
 ```
 
-Against the reference that printed `run 1: green` through `run 10: green` in about five minutes; with the server stopped, it printed `run 1: m2 failed`. The `grep` is there because of the trap above: with no server, `make conformance` exits 0, so without it the loop counts a run that tested nothing as green. When a run fails, rerun that milestone without the redirect and read the message: every failure says what the spec expects, with the request and the response.
+Against the reference that printed `run 1: green` through `run 10: green` in 305 s; with no server listening, it printed `run 1: m2 failed` two seconds in, because the suite fails a run that reaches no server. Keep the output: an earlier attempt of this loop on this shared, busy machine, written with `>/dev/null`, stopped once at `run 8: m2 failed`, and thirty further runs of milestone 2 did not bring the failure back, so what failed is unknown. A rare failure you cannot read is the most expensive kind. When a run fails, read the log: every failure says what the spec expects, with the request and the response.
 
 - **The linters are clean at the starter's strict setting**: `make lint`, which is `cargo fmt --check` and clippy with `-D warnings` over every target, and by milestone 5 without the allowance.
 - **You wrote a short note** for the milestone: what you would change next time, and the differences from the reference you decided to keep, each with its reason. Three to ten lines. The notes are what you will reread before an interview, and the habit of writing them is what a design review asks of a senior engineer anyway.
@@ -223,7 +250,7 @@ The Go track ends in the same service, to the same `SPEC.md`, judged by the same
 
 - You can say why a job queue on Postgres is a sound default (transactional enqueue, `SKIP LOCKED`, one system to run) and name the workload that should move off it.
 - You read a contract for its **must**s before writing code, and treat an ambiguity as a question to settle and write down, not a guess.
-- You know that `Ran 0 tests … OK` is not a pass, and that a concurrency suite green once is not green.
+- You treat a skipped test as an unfinished one, and know that a concurrency suite green once is not green.
 - You keep lint allowances scoped to the code that needs them and remove them as soon as it no longer does.
 - You compare your design with a reference difference by difference and can defend each choice you kept.
 - You can explain where Rust's types carry an invariant that Go keeps with methods and constraints, and what each costs.
@@ -232,19 +259,21 @@ The Go track ends in the same service, to the same `SPEC.md`, judged by the same
 
 ```quiz
 - q: |-
-    You run `make conformance M=m2` after a change and the last lines are:
+    To iterate faster on milestone 3, you run its file by hand with only JOBQ_URL set, and the last lines are:
 
     ```text
-    Ran 0 tests in 36.169s
+    OK (skipped=4)
 
-    OK (skipped=12)
+    jobq conformance: tests were SKIPPED because these variables are not set:
+      DATABASE_URL, the Postgres URL for the servers the suite starts itself: needed by 4 tests, …
+      JOBQ_SERVER_CMD, the command that starts your server, a built binary: needed by 4 tests, …
     ```
 
     What do you conclude?
-  options: ["Nothing was checked: no server answered at JOBQ_URL", "Milestone 2 passes: every test class was skipped as not applicable", "The suite found no tests because M must be m2_http", "Milestone 2 passes, but slowly, because the server is in debug mode"]
-  answer: 0
+  options: ["Milestone 3 passes: skipped tests do not apply to a hand run", "Milestone 3 fails: a skip is reported as a failure", "Your server is missing DATABASE_URL and must be restarted", "Half of milestone 3 did not run; it is not yet passed"]
+  answer: 3
   explanation: >-
-    Each test class skips itself in setUpClass when GET /healthz at JOBQ_URL does not answer, so a crashed or unstarted server produces zero tests and an OK status, and make exits 0. The 36 seconds are twelve 3-second connection timeouts. A slow server would still run the 52 tests, and the pattern m2 is the Makefile's own (it matches m2_*.py).
+    The four tests that start servers of their own (the SKIP LOCKED, restart and database-timeout tests) need JOBQ_SERVER_CMD and DATABASE_URL, which make conformance sets and a hand run did not, so they were skipped and the run still says OK. A milestone counts only when nothing in it was skipped; JOBQ_REQUIRE_ALL=1 turns those skips into failures. The variables are for the servers the suite starts, not for the one you started yourself.
 - q: >-
     A worker's lease on a job expired 50 ms ago, and no other worker has claimed the job since. The worker's heartbeat arrives now. What does the server answer, and what does GET /v1/jobs/{id} show afterwards?
   options: ["404 not_found, because an expired job leaves the queue", "200 with a lease from now, since nobody else wanted the job", "409 lease_lost, and GET still shows it running on the old lease", "409 lease_lost, and GET shows it queued with last_error set"]
@@ -253,7 +282,7 @@ The Go track ends in the same service, to the same `SPEC.md`, judged by the same
     A lease is live only while now is before lease_expires_at, so the heartbeat is refused whether or not anyone else has the job. Expiry is lazy: nothing changes the stored job until the next claim on its queue takes it back (or buries it), so GET returns it as stored, running with a lease_expires_at in the past. Renewing a lapsed lease would let two workers believe they hold the job once a claim does arrive.
 - q: >-
     You have finished milestone 1 and want job.rs, rules.rs and error.rs held to the full lint bar while the other modules still contain todo!() bodies. Which change does a reviewer accept?
-  options: ["Change make lint to pass -A warnings until milestone 5 is done", "Add #[allow(clippy::todo)] to every function that still has a todo!()", "Delete the allowance in lib.rs and fix the 178 errors that appear", "Move the allowance into each unfinished module as an inner #![allow]"]
+  options: ["Change make lint to pass -A warnings until milestone 5 is done", "Add #[allow(clippy::todo)] to every function that still has a todo!()", "Delete the allowance in lib.rs and fix the 177 errors that appear", "Move the allowance into each unfinished module as an inner #![allow]"]
   answer: 3
   explanation: >-
     An inner #![allow(...)] at the top of each unfinished module keeps the skeleton building while the finished modules get every lint. Deleting the allowance breaks the build on code you have not written yet; per-function attributes miss the unused-variable and dead-code lints and are noise to remove later; -A warnings switches the bar off for the finished code too, which is the opposite of the goal.

@@ -8,14 +8,14 @@ tags: [rust, capstone, axum, tower, serde, testing, languages]
 ---
 Milestone 2 turns the domain into a service. Every endpoint of the spec, with its validation, its error format, its request ids and its 64 KiB body limit, served by axum over a store that keeps jobs in memory. The store sits behind a trait, `Store` in `src/store.rs`, and that trait is the point of doing this milestone before Postgres: you finish the whole HTTP contract, which is most of the spec, with no database to set up, and milestone 3 replaces the store without touching a handler.
 
-You write `src/store/memory.rs` (`MemoryStore`), `src/api.rs` and the files under `src/api/` (the router, one handler per endpoint, a JSON body extractor, `ApiError` and its `IntoResponse`, and the request-id half of the `observe` middleware), and a `main` that serves `api::router(MemoryStore::new(...), ...)` on `JOBQ_ADDR` with `tokio::net::TcpListener` and `axum::serve`. At this milestone `main` ignores `DATABASE_URL`, and `axum::serve` is fine: milestone 4 replaces it with an accept loop that has timeouts. The check is the suite's 52 HTTP tests, with your server running in another terminal:
+You write `src/store/memory.rs` (`MemoryStore`), `src/api.rs` and the files under `src/api/` (the router, one handler per endpoint, a JSON body extractor, `ApiError` and its `IntoResponse`, and the request-id half of the `observe` middleware), and a `main` that serves `api::router(MemoryStore::new(...), ...)` on `JOBQ_ADDR` with `tokio::net::TcpListener` and `axum::serve`, taking the backoff base from `JOBQ_BACKOFF_SCALE_MS` (the suite expects 20 ms, and `make run` sets it). Read both with `std::env::var` and the spec's defaults for now; milestone 5 gathers every variable into a validated configuration. At this milestone `main` ignores `DATABASE_URL`, and `axum::serve` is fine: milestone 4 replaces it with an accept loop that has timeouts. The check is the suite's 52 HTTP tests, with your server running in another terminal:
 
 ```bash
 make run                      # terminal 1
 make conformance M=m2         # terminal 2
 ```
 
-One thing in the starter will stop your server before its first request: `App` holds a `Metrics`, and `Metrics::new()` is a milestone-5 `todo!()`, so `router()` panics as it is built. Until milestone 5, return the empty struct the starter declares (`Metrics {}`).
+`App` also holds a `Metrics`. The starter's is an empty value whose `new()` works as given and records nothing until milestone 5, so the router builds from the first day; leave it alone for now.
 
 Budget eight to twelve hours, an estimate: two to three for the store and the first endpoint, most of the rest for getting every error into the right status, in the right order, in the right shape. This milestone draws on [axum and tower](/learn/rust/services-in-rust/axum-and-tower), [serde in depth](/learn/rust/services-in-rust/serde-in-depth), [testing Rust services](/learn/rust/services-in-rust/testing-rust-services), [errors at the boundary](/learn/rust/errors-and-types/errors-at-the-boundary), and [async traits and lifetimes](/learn/rust/concurrency-and-async/async-traits-and-lifetimes).
 
@@ -110,7 +110,7 @@ The job id in the path is the subtle one. The spec makes an id that is not a UUI
 
 ### Where is a status chosen, and where is the cause logged?
 
-In one place each. Handlers return `Result<Response, ApiError>` and use `?`; `ApiError` wraps `jobq::Error` and adds what only HTTP can get wrong (no route, wrong method, wrong media type, too large); its `IntoResponse` is the only `match` from error to status and code. That match names every variant of `jobq::Error`, with no wildcard, so a variant added in milestone 3 is a compile error here until someone decides its status. A 500 gets fixed text. The cause is not logged inside `into_response`; it rides out on the response's extensions, and the `observe` middleware logs it once, with the request's id, in milestone 5. That is the pattern [errors at the boundary](/learn/rust/errors-and-types/errors-at-the-boundary) recommends in "Log once, at the boundary, with the whole chain".
+In one place each. Handlers return `Result<Response, ApiError>` and use `?`; `ApiError` wraps `jobq::Error` and adds what only HTTP can get wrong (no route, wrong method, wrong media type, too large); its `IntoResponse` is the only `match` from error to status and code. That match names every variant of `jobq::Error`, with no wildcard, so a variant added in milestone 3 is a compile error here until someone decides its status. A 500 gets fixed text, and so, from milestone 5, does a handler that panics: the spec answers it 500 `internal` like any other unexpected failure, and the starter's README asks for a `CatchPanicLayer` inside `observe` to do it. The cause is not logged inside `into_response`; it rides out on the response's extensions, and the `observe` middleware logs it once, with the request's id, in milestone 5. That is the pattern [errors at the boundary](/learn/rust/errors-and-types/errors-at-the-boundary) recommends in "Log once, at the boundary, with the whole chain".
 
 ### Does every response carry a request id, including the ones axum writes?
 
@@ -140,7 +140,7 @@ OK
 ```
 
 1. **`MemoryStore`**, with a few `#[tokio::test]`s of your own: enqueue then get, a claim in claim order, an idempotency key replayed and conflicting. Done when they pass.
-2. **The skeleton**: `Metrics {}`, `router()` with `/healthz` and `observe` reduced to passing the request on, `main` serving it. `curl -i 127.0.0.1:8080/healthz` answers 200.
+2. **The skeleton**: `router()` with `/healthz` and `observe` reduced to passing the request on, `main` serving it. `curl -i 127.0.0.1:8080/healthz` answers 200.
 3. **Enqueue and get**, with `JsonBody` and the job's JSON (all 14 members, `null` where they do not apply, times in UTC). `m2_http.EnqueueTest` passes.
 4. **`ApiError`'s `IntoResponse`**, then `m2_http.ValidationTest` and `m2_http.BodyTest`. This is the longest step.
 5. **The other endpoints**: claim, heartbeat, complete, fail, cancel, stats, readyz. `ClaimTest`, `LeaseTest`, `BackoffTest`, `CancelTest`, `StatsTest`, `HealthTest`.
@@ -155,13 +155,13 @@ From a copy of the reference with one change: `JsonBody` reads the body first an
 FAIL: test_errors_are_checked_in_the_spec_order (m2_http.ValidationTest.test_errors_are_checked_in_the_spec_order)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "…/conformance/m2_http.py", line 191, in test_errors_are_checked_in_the_spec_order
+  File "…/conformance/m2_http.py", line 192, in test_errors_are_checked_in_the_spec_order
     self.assertError(self.client.post(unknown, raw=big, content_type="text/plain"), 415,
 …
-AssertionError: 415 before 413: POST /v1/jobs/88c4b2b3-b246-42e6-942a-e3a9ae5ae5ce/complete answered 413, want 415. Body: {"error":{"code":"payload_too_large","message":"the body must be at most 64 KiB"}}
+AssertionError: 415 before 413: POST /v1/jobs/70981794-38f5-4711-a068-502c7e403ddc/complete answered 413, want 415. Body: {"error":{"code":"payload_too_large","message":"the body must be at most 64 KiB"}}
 ```
 
-Read it from the end. The body is in the spec's error format with a sensible code, so the mapping is fine. The status is a real one, 413, so the size check works. "415 before 413" is the assertion's label, and the test's name says what it is about: order. Line 191 shows the request: a `complete` for an unknown job, declared as `text/plain`, with a 70,000-byte body, which breaks three rules at once. The test is the spec's sentence turned into requests, one per adjacent pair: *When a request has several problems, the first in this order is reported: 415, 413, 400, 404, 409* ("Requests and errors"). An extractor that touches the body before the headers cannot honour the first pair.
+Read it from the end. The body is in the spec's error format with a sensible code, so the mapping is fine. The status is a real one, 413, so the size check works. "415 before 413" is the assertion's label, and the test's name says what it is about: order. Line 192 shows the request: a `complete` for an unknown job, declared as `text/plain`, with a 70,000-byte body, which breaks three rules at once. The test is the spec's sentence turned into requests, one per adjacent pair: *When a request has several problems, the first in this order is reported: 415, 413, 400, 404, 409* ("Requests and errors"). An extractor that touches the body before the headers cannot honour the first pair.
 
 ## The traps
 
@@ -171,7 +171,7 @@ Four mistakes that look reasonable and pass a quick `curl`, each made in a copy 
 
 ```text
 FAIL: test_bad_enqueue_bodies_are_400 (m2_http.ValidationTest.test_bad_enqueue_bodies_are_400) [unknown member]
-AssertionError: unknown member: POST /v1/queues/t-4gflauyx55ax/jobs answered 201, want 400. Body: {"id":"01a26fb7-…","queue":"t-4gflauyx55ax","state":"queued",…
+AssertionError: unknown member: POST /v1/queues/t-zj7260qolr1f/jobs answered 201, want 400. Body: {"id":"01a27007-…","queue":"t-zj7260qolr1f","state":"queued",…
 FAIL: test_bad_enqueue_bodies_are_400 (m2_http.ValidationTest.test_bad_enqueue_bodies_are_400)
 AssertionError: 1 != 0 : a rejected request creates nothing
 ```
@@ -198,9 +198,9 @@ The reference uses `.layer` and labels a response that matched no route `unmatch
 
 ```text
 FAIL: test_same_key_different_body_is_409 (m2_http.IdempotencyTest.test_same_key_different_body_is_409) [another priority]
-AssertionError: another priority: POST /v1/queues/t-pk6rb2e2hxbw/jobs answered 200, want 409. …
+AssertionError: another priority: POST /v1/queues/t-2hy5jltj3nsc/jobs answered 200, want 409. …
 FAIL: test_same_key_different_body_is_409 (m2_http.IdempotencyTest.test_same_key_different_body_is_409) [only whitespace differs]
-AssertionError: only whitespace differs: POST /v1/queues/t-pk6rb2e2hxbw/jobs answered 200, want 409. …
+AssertionError: only whitespace differs: POST /v1/queues/t-2hy5jltj3nsc/jobs answered 200, want 409. …
 ```
 
 The spec chose byte-for-byte on purpose: a server that normalises has to promise which normalisation, forever.
@@ -229,6 +229,15 @@ Build until `make conformance M=m2` is green ten times, `make lint` is clean and
         ))
         .with_state(app)
 ```
+
+The panic net's place is a decision of its own. Inside `observe`, a panic becomes a 500 that `observe` then logs, counts and stamps with the request id like any other; outside it, the panicking request would get no access-log line and no metrics count. The reference's 500 for a panic also carries the location and backtrace to that one log line: a panic hook installed by `main` keeps them for a panic inside a request's span instead of printing them to stderr, and the panic net takes them on the same thread.
+
+```rust repo:capstones/rust/reference/src/api/error.rs
+    let trace = crate::telemetry::take_request_panic().unwrap_or_default();
+    ApiError::Panicked(format!("{message}{trace}")).into_response()
+```
+
+That is milestone 5's work ([production readiness](/learn/rust/capstone/production-readiness)); at this milestone, keep the net's place in mind when you write the layers.
 
 **The body extractor, in the spec's order.** Headers first, then the bytes, with the rejection's own status deciding between 413 and 400, then the decode.
 
