@@ -117,7 +117,8 @@ impl Builder {
         let permit = tokio::time::timeout(self.inner.options.queue_timeout, self.inner.slots.clone().acquire_owned())
             .await
             .map_err(|_| BuildError::Busy)?
-            .map_err(|e| BuildError::Internal(e.to_string()))?;
+            // Closed: the service is draining (see `close`).
+            .map_err(|_| BuildError::Busy)?;
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let output = run_job(&inner, &req).await;
@@ -126,6 +127,18 @@ impl Builder {
         })
         .await
         .map_err(|e| BuildError::Internal(format!("build task failed: {e}")))?
+    }
+
+    /// Stops taking builds: builds waiting for a slot, and any asked for
+    /// later, get [`BuildError::Busy`]; builds already running finish. For a
+    /// draining service, whose remaining time covers a running build but not
+    /// a wait in the queue as well.
+    pub fn close(&self) {
+        self.inner.slots.close();
+    }
+
+    pub fn options(&self) -> &Options {
+        &self.inner.options
     }
 
     /// (slots in use, total slots) on this instance.

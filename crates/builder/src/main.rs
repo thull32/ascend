@@ -9,11 +9,14 @@
 //! Environment: `BUILDER_TOKEN` (required, 32+ characters), `BUILDER_DIR`
 //! (default `/opt/ascend/builder`), `BUILDER_SLOTS`, `BUILDER_TIMEOUT_SECS`,
 //! `HOST`/`PORT` (default `::`/`8080`), `LOG_JSON`, `RUST_LOG`.
-use std::future::IntoFuture;
+//!
+//! On SIGTERM it drains for the build timeout plus 5 s, so the platform's
+//! grace period must be at least that: `RAILWAY_DEPLOYMENT_DRAINING_SECONDS`
+//! of `BUILDER_TIMEOUT_SECS + 5` or more (35 with the defaults).
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ascend_builder::service::router;
+use ascend_builder::service::serve;
 use ascend_builder::{Builder, Options};
 
 fn env(name: &str) -> Option<String> {
@@ -45,7 +48,6 @@ async fn main() -> anyhow::Result<()> {
     // Also makes this process non-dumpable, so `/proc/<pid>/environ` (and the
     // token in it) is not readable by the toolchains it runs.
     let builder = tokio::task::spawn_blocking(move || Builder::load(&dir, options)).await??;
-    let app = router(builder, &token);
     let addr =
         format!("{}:{}", env("HOST").unwrap_or_else(|| "::".into()), env("PORT").unwrap_or_else(|| "8080".into()));
     let addr =
@@ -53,24 +55,9 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(%addr, slots, "build service listening");
 
-    // Graceful shutdown: stop accepting, let open builds finish (each is
-    // bounded by the build timeout), and give up after the drain window.
-    let (draining_tx, mut draining) = tokio::sync::watch::channel(false);
-    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
-        shutdown_signal().await;
-        let _ = draining_tx.send(true);
-    });
-    let deadline = async move {
-        if draining.wait_for(|started| *started).await.is_ok() {
-            tokio::time::sleep(Duration::from_secs(25)).await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
-    tokio::select! {
-        result = server.into_future() => result?,
-        () = deadline => tracing::warn!("builds still open after the drain timeout"),
-    }
+    // On SIGTERM: stop accepting, let running builds finish and be
+    // answered, refuse queued ones (see `service::drain_window`).
+    serve(listener, builder, &token, shutdown_signal()).await?;
     Ok(())
 }
 
