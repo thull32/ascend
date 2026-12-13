@@ -14,8 +14,8 @@ import { Spinner } from "./ui";
 import { escapeCurrency } from "../lib/markdown";
 import { cn } from "../lib/utils";
 
-/** Inline code spans in quiz text, styled like lesson prose. */
-const TEXT_CODE = "[&_code]:font-mono [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-elev-2 [&_:not(pre)>code]:px-[0.3em] [&_:not(pre)>code]:py-[0.05em] [&_:not(pre)>code]:text-[0.9em]";
+/** Quiz text as lesson prose has it (`.prose-ascend`): inline code spans styled alike, and a token longer than the line wraps. */
+const TEXT_CODE = "break-words [&_code]:font-mono [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-elev-2 [&_:not(pre)>code]:px-[0.3em] [&_:not(pre)>code]:py-[0.05em] [&_:not(pre)>code]:text-[0.9em]";
 
 const Mermaid = lazy(() => import("./Mermaid"));
 const VizBlock = lazy(() => import("../viz/VizBlock"));

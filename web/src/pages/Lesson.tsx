@@ -47,7 +47,7 @@ export default function LessonPage() {
       <article className="min-w-0 flex-1">
         <Crumbs items={[{ to: "/learn", label: "Curriculum" }, { to: `/learn/${l.track_slug}`, label: l.track_title }, { to: `/learn/${l.module_slug}`, label: l.module_title }, { label: l.summary.title }]} />
         <header className="mb-6">
-          <h1 className="text-3xl font-semibold tracking-tight">{l.summary.title}</h1>
+          <h1 className="break-words text-3xl font-semibold tracking-tight">{l.summary.title}</h1>
           <p className="mt-2 text-muted">{l.summary.description}</p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Badge className={cn(difficultyColor(l.summary.difficulty))}>{l.summary.difficulty}</Badge>

@@ -26,6 +26,16 @@ test.describe("public pages", () => {
     await expect(page.locator("article h2").first()).toBeVisible();
   });
 
+  test("long inline code wraps instead of widening the lesson page", async ({ page }) => {
+    // `fs::read_to_string(path).context(ReadExportSnafu` is one token wider than a phone (the mobile project).
+    await page.goto("/learn/rust/errors-and-types/library-errors-with-thiserror");
+    await expect(page.locator("article code", { hasText: "ReadExportSnafu {" }).first()).toBeVisible();
+    // The quiz loads lazily; wait for it so its text is measured too.
+    await expect(page.getByTestId("quiz").first()).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBe(0);
+  });
+
   test("search finds a lesson", async ({ page }) => {
     await page.goto("/learn");
     await page.getByRole("button", { name: "Search" }).click();
