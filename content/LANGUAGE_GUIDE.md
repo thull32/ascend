@@ -281,6 +281,12 @@ Designing the gate for "Make it idiomatic":
   the behaviour (`a_missing_key_is_its_own_variant`, `TestStopsWhenContextIsCancelled`). Three to eight
   tests. A failing test should say what was expected: `assert_eq!` with both values, `t.Errorf("Load(%q)
   = %v, want %v", …)` in the Go convention (got before want).
+- **The verdict is deterministic.** The same code must get the same result every time. A test whose
+  outcome depends on which ready branch `select!` or `select` happens to pick, on map iteration order,
+  or on real time will record a learner's attempt as solved once and failed the next. Where a mistake
+  shows only some of the time, repeat the scenario inside the test until it shows every time (fifty
+  rounds under simulated time cost nothing), and confirm it: the reference solution passes 200 runs out
+  of 200 and the mistake fails 200 out of 200.
 - **A fixed solution must be warning-free.** Check the reference solution under the default lints plus
   the exercise's `lints`. Do not leave unrelated warnings in a starter (an unused import, a dead
   parameter) unless removing them is part of the task.
