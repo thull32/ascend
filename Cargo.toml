@@ -6,7 +6,7 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.96"
+rust-version = "1.97"
 repository = "https://github.com/thull32/ascend"
 
 [workspace.dependencies]
@@ -78,8 +78,8 @@ eventsource-stream = "0.2"
 # --- code grading ---
 # Only what the grader needs: the Cranelift compiler and the runtime. No
 # component model, GC or threads, which learner programs never use.
-wasmtime = { version = "49", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation"] }
-wasmtime-wasi = { version = "49", default-features = false, features = ["p1"] }
+wasmtime = { version = "51.0.1", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation"] }
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p1"] }
 
 # --- caching ---
 
