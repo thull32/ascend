@@ -3,7 +3,8 @@
 (content/LANGUAGE_GUIDE.md, "Code blocks").
 
 Which blocks: fenced blocks whose info string's first word is `rust` or `go`,
-in a lesson's prose and inside its quiz questions (`q` and `explanation`).
+or that carry a `repo:<path>` word (any language; see "Quoting this
+repository"), in a lesson's prose and inside its quiz questions (`q` and `explanation`).
 Exercise blocks are not checked here (the grader compiles them), and nor is
 anything inside a `viz` block. Further words in the info string: `fails`
 (must not compile) and `fragment` (not compiled; at most FRAGMENT_MAX_RATIO of
@@ -29,6 +30,15 @@ stale, an error, unless its first line is a comment `// aux: <reason>`: a
 program behind the lesson's measured numbers or tool transcripts, compiled
 but shown only through its output (blocks may still excerpt it; the reason
 is required).
+
+Quoting this repository. A fenced block in any language whose info string
+has a word `repo:<path>` (```` ```rust repo:crates/api/src/error.rs ````,
+```` ```ts repo:web/src/lib/api.ts ````) must be an excerpt, by the rule below,
+of that file: a path relative to the repository root (--repo), no `..`, not
+absolute, not outside the root (symlinks followed) and not under target/,
+node_modules/ or .git/. It is not compiled (the repository's own CI compiles
+the file) and cannot be `fails` or `fragment`. A quote that no longer matches
+means the file changed and the lesson must follow.
 
 Excerpts. A block is an excerpt of a file when its lines appear in the file
 as consecutive lines, exactly, after: trailing whitespace is dropped from every
@@ -57,7 +67,7 @@ Without cargo or go on PATH that language is not compiled (a notice says
 so), unless `--require` is given (CI). Arguments: lesson files or directories
 to check a subset (default: every lesson in the language tracks).
 
-Usage: python3 scripts/check_code_blocks.py [--require] [-v] [--cache-dir DIR] [LESSON ...]
+Usage: python3 scripts/check_code_blocks.py [--require] [-v] [--cache-dir DIR] [--repo DIR] [LESSON ...]
 Exit code 1 on any problem.
 """
 from __future__ import annotations
@@ -92,6 +102,10 @@ TRACKS = {
 }
 LANGS = {"rust": "rs", "go": "go"}
 MODES = {"fails", "fragment"}
+# `repo:<path>`: the block quotes this repository's own file (any language).
+REPO_WORD = "repo:"
+# A `repo:` path may not reach into these (build output, dependencies, git).
+REPO_EXCLUDED = {"target", "node_modules", ".git"}
 # First line of an example file that need not be excerpted, with its reason.
 AUX = re.compile(r"^//\s*aux:(.*)$")
 # A lesson fails when more than this share of its rust/go blocks are fragments.
@@ -145,10 +159,11 @@ class Block:
     line: int  # line of the opening fence in the lesson file
     code: str
     where: str = ""  # "" for prose, else "quiz question N"
+    repo: str | None = None  # `repo:<path>`: an excerpt of this repository's file
 
     @property
     def label(self) -> str:
-        kind = f"{self.lang} {self.mode}".strip()
+        kind = f"{self.lang} {self.mode}".strip() if self.repo is None else f"{self.lang} repo:{self.repo}"
         return f"{kind} block" + (f" in {self.where}" if self.where else "")
 
 
@@ -199,18 +214,33 @@ def scan(lines: list[str], first_line: int = 1, top_level: bool = True):
         i = j + 1
 
 
-def classify(info: str) -> tuple[str, str, str | None] | None:
-    """(lang, mode, error) for a rust/go info string, None for any other."""
+def classify(info: str) -> tuple[str, str, str | None, str | None] | None:
+    """(lang, mode, repo path, error) for a rust/go info string or one with a
+    `repo:` word (any language), None for any other."""
     words = info.split()
-    if not words or words[0] not in LANGS:
+    repo = [w[len(REPO_WORD):] for w in words[1:] if w.startswith(REPO_WORD)]
+    if not words or (words[0] not in LANGS and not repo):
         return None
+    lang = words[0]
+    if repo:
+        if len(repo) > 1:
+            return lang, "", None, "one `repo:` path per block"
+        if any(w in MODES for w in words[1:]):
+            return lang, "", None, "a `repo:` block cannot also be `fails` or `fragment`"
+        if lang not in LANGS:
+            return lang, "", repo[0], None  # other words are that language's business
+        rest = [w for w in words[1:] if not w.startswith(REPO_WORD)]
+        if rest:
+            return lang, "", None, f"unknown word(s) in the info string: {' '.join(rest)}"
+        return lang, "", repo[0], None
     rest = words[1:]
     unknown = [w for w in rest if w not in MODES]
     if unknown:
-        return words[0], "", f"unknown word(s) in the info string: {' '.join(unknown)} (only `fails` or `fragment`)"
+        return lang, "", None, (f"unknown word(s) in the info string: {' '.join(unknown)}"
+                                " (only `fails`, `fragment` or `repo:<path>`)")
     if len(set(rest)) > 1:
-        return words[0], "", "a block is `fails` or `fragment`, not both"
-    return words[0], (rest[0] if rest else ""), None
+        return lang, "", None, "a block is `fails` or `fragment`, not both"
+    return lang, (rest[0] if rest else ""), None, None
 
 
 def load_lesson(path: pathlib.Path, slug: str) -> Lesson:
@@ -232,11 +262,11 @@ def add_block(lesson: Lesson, info: str, line: int, code: str, where: str = "") 
     c = classify(info)
     if c is None:
         return
-    lang, mode, error = c
+    lang, mode, repo, error = c
     if error:
         lesson.problem(line, f"{lang} block{' in ' + where if where else ''}: {error}")
         return
-    lesson.blocks.append(Block(lesson, lang, mode, line, code, where))
+    lesson.blocks.append(Block(lesson, lang, mode, line, code, where, repo))
 
 
 def quiz_blocks(lesson: Lesson, quiz: Fence) -> None:
@@ -351,12 +381,17 @@ class Example:
                 return i
         return None
 
-    def nearest(self, block: list[str]) -> tuple[int, int]:
-        """(start, lines in common) of the window that shares most lines with `block`."""
+    def votes(self, block: list[str]) -> dict[int, int]:
+        """For each alignment (file line - block line), how many of the block's lines match there."""
         votes: dict[int, int] = {}
         for j, ln in enumerate(block):
             for i in self.index.get(ln.strip(), []):
                 votes[i - j] = votes.get(i - j, 0) + 1
+        return votes
+
+    def nearest(self, block: list[str]) -> tuple[int, int]:
+        """(start, lines in common) of the window that shares most lines with `block`."""
+        votes = self.votes(block)
         if not votes:
             return 0, 0
         start = max(votes, key=lambda s: (votes[s], -abs(s)))
@@ -383,9 +418,13 @@ def near_miss(block: Block, examples: list[Example]) -> list[str]:
         start, common = ex.nearest(norm)
         if common and (best is None or common > best[2]):
             best = (ex, start, common)
-    if best is None or best[2] * 2 < len(norm):
+    if best is None:
         return []
     ex, start, common = best
+    # Worth showing when half the block matches here, in one run or two (an elision).
+    top = sorted(ex.votes(norm).values(), reverse=True)[:2]
+    if sum(top) * 2 < len(norm):
+        return []
     lo, hi = max(start, 0), min(start + len(norm), len(ex.lines))
     window = ex.lines[lo:hi]
     dedented = textwrap.dedent("\n".join(window)).split("\n") if window else []
@@ -397,6 +436,11 @@ def near_miss(block: Block, examples: list[Example]) -> list[str]:
             out.append(f"  block:   {ln!r}")
             out.append(f"  example: {theirs!r}" if theirs is not None else "  example: (past the end of the file)")
             break
+    # Two runs of the block matching the file at different places: lines
+    # were left out (an elision comment), which an excerpt cannot do.
+    if any(n >= 2 for s, n in ex.votes(norm).items() if s != start):
+        out.append("parts of the block match the file at different places: an excerpt is consecutive lines,"
+                   " with nothing left out")
     return out
 
 
@@ -693,17 +737,22 @@ def first_lines(text: str, n: int = MESSAGE_LINES) -> list[str]:
 
 
 def check(content: pathlib.Path, examples_root: pathlib.Path, cache: pathlib.Path, only: list[pathlib.Path],
-          require: bool) -> Report:
+          require: bool, repo_root: pathlib.Path = ROOT) -> Report:
     lessons, errors = discover(content, only)
     notices: list[str] = []
     stats = {"lessons": len(lessons), "blocks": 0, "compiled": 0, "excerpts": 0, "fails": 0, "fragments": 0,
-             "examples": 0}
+             "examples": 0, "repo": 0}
     tasks: list[Task] = []
 
+    quoted: dict[pathlib.Path, Example] = {}
     for lesson in lessons:
         examples = examples_for(examples_root, lesson)
         for b in lesson.blocks:
             stats["blocks"] += 1
+            if b.repo is not None:
+                if repo_excerpt(b, repo_root, quoted):
+                    stats["repo"] += 1
+                continue
             if b.mode == "fragment":
                 stats["fragments"] += 1
                 continue
@@ -775,12 +824,51 @@ def check(content: pathlib.Path, examples_root: pathlib.Path, cache: pathlib.Pat
         judge(t, compilers[t.unit.lang], stats)
 
     for lesson in lessons:
-        n = len(lesson.blocks)
+        n = sum(1 for b in lesson.blocks if b.lang in LANGS)
         frags = sum(1 for b in lesson.blocks if b.mode == "fragment")
         if n and frags > FRAGMENT_MAX_RATIO * n:
             lesson.problem(0, f"{frags} of {n} rust/go blocks are fragments; at most {FRAGMENT_MAX_RATIO:.0%} may be"
                               " (make them excerpts of an example file)")
     return Report(lessons, errors, notices, stats)
+
+
+def repo_file(root: pathlib.Path, path: str) -> tuple[pathlib.Path | None, str | None]:
+    """The file a `repo:` path names, or why it may not be quoted."""
+    pure = pathlib.PurePosixPath(path)
+    if not path or pure.is_absolute() or "\\" in path or ".." in pure.parts:
+        return None, f"`repo:{path}` must be a path relative to the repository root, without `..`"
+    if REPO_EXCLUDED & set(pure.parts):
+        return None, f"`repo:{path}` is under {', '.join(sorted(REPO_EXCLUDED & set(pure.parts)))}/, which is not source"
+    root = root.resolve()
+    full = (root / pure).resolve()  # symlinks followed: the target must be inside too
+    if root not in full.parents:
+        return None, f"`repo:{path}` is outside the repository"
+    if REPO_EXCLUDED & set(full.relative_to(root).parts):
+        return None, f"`repo:{path}` resolves to {full.relative_to(root)}, which is not source"
+    if not full.is_file():
+        return None, f"`repo:{path}`: no such file in the repository"
+    return full, None
+
+
+def repo_excerpt(b: Block, root: pathlib.Path, quoted: dict[pathlib.Path, Example]) -> bool:
+    """True when `b` is an excerpt of the repository file it names; else a problem."""
+    full, error = repo_file(root, b.repo or "")
+    if error or full is None:
+        b.lesson.problem(b.line, f"{b.lang} block{' in ' + b.where if b.where else ''}: {error}")
+        return False
+    norm = normalize(b.code.split("\n"))
+    if not norm:
+        b.lesson.problem(b.line, f"{b.label} is empty")
+        return False
+    if full not in quoted:
+        quoted[full] = Example(full, b.lang, False, full.read_text(errors="replace"))
+    ex = quoted[full]
+    if ex.matches(norm) is not None:
+        return True
+    ex.lang = b.lang  # near_miss compares like with like
+    b.lesson.problem(b.line, f"{b.label} is no longer an excerpt of {b.repo}: the quoted file has changed,"
+                             " so update the lesson's quote (and what it says about it)", near_miss(b, [ex]))
+    return False
 
 
 def hint(b: Block, ex: Example) -> str:
@@ -850,23 +938,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--examples", type=pathlib.Path, default=ROOT / "solutions" / "examples")
     ap.add_argument("--cache-dir", type=pathlib.Path,
                     default=pathlib.Path(os.environ.get("CODE_BLOCKS_CACHE") or ROOT / "target" / "code-blocks"))
+    ap.add_argument("--repo", type=pathlib.Path, default=ROOT, help="root that `repo:` paths are relative to")
     ap.add_argument("-v", "--verbose", action="store_true", help="a line per lesson")
     args = ap.parse_args(argv)
 
-    report = check(args.content, args.examples, args.cache_dir.resolve(), args.lessons, args.require)
+    report = check(args.content, args.examples, args.cache_dir.resolve(), args.lessons, args.require, args.repo)
     for n in report.notices:
         print(n)
     for lesson in report.lessons:
         frags = sum(1 for b in lesson.blocks if b.mode == "fragment")
         if args.verbose or frags:
+            repo = sum(1 for b in lesson.blocks if b.repo is not None)
             aux = f", aux: {', '.join(lesson.aux)}" if lesson.aux else ""
-            print(f"{rel(lesson.path)}: {len(lesson.blocks)} rust/go blocks, {frags} fragment(s){aux}")
+            print(f"{rel(lesson.path)}: {len(lesson.blocks)} blocks, {frags} fragment(s), {repo} repo{aux}")
     problems = report.problems()
     for p in problems:
         print(p)
     s = report.stats
     print(f"{s['lessons']} lessons, {s['blocks']} blocks: {s['compiled']} compiled, {s['excerpts']} excerpts matched,"
-          f" {s['fails']} fails verified, {s['fragments']} fragments; {s['examples']} example files;"
+          f" {s['fails']} fails verified, {s['repo']} repo excerpts, {s['fragments']} fragments;"
+          f" {s['examples']} example files;"
           f" {len(problems)} problems")
     return 1 if problems else 0
 
