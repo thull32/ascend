@@ -111,14 +111,206 @@ async fn rust_warnings_and_clippy_defaults_come_back_with_codes() {
     assert_scrubbed(&out);
 }
 
+/// The learner's file may not switch the judged lints off: every `allow`
+/// or `expect` it contains is a warning of its own (code `lint_silenced`),
+/// which fails the lint check whatever it silenced.
 #[tokio::test]
-async fn rust_allow_attributes_cannot_silence_the_default_lints() {
+async fn rust_lint_silencing_attributes_are_reported_wherever_they_come_from() {
     let Some(b) = builder() else { return };
-    let source = "#![allow(unused, clippy::all)]\npub fn f() -> i32 {\n    let unused = 3;\n    1\n}\n";
-    let tests = "#[test]\nfn t() { assert_eq!(exercise::f(), 1); }\n";
-    let out = build(&b, req(Language::Rust, source, tests)).await;
-    assert!(codes(&out).contains(&"unused_variables"), "{:#?}", out.diagnostics);
+    let tests = "#[test]\nfn t() {\n    assert_eq!(exercise::f(Some(1)), 1);\n}\n";
+    let unused = "pub fn f(o: Option<u8>) -> u8 {\n    let x = 1;\n    o.unwrap_or(0)\n}\n";
+    let unwrap = "pub fn f(o: Option<u8>) -> u8 {\n    o.unwrap()\n}\n";
+    // Name, the learner's file, requested lints, where it is reported, what.
+    type Case = (&'static str, String, &'static [&'static str], (u32, u32), &'static str);
+    let cases: [Case; 8] = [
+        ("inner allow", format!("#![allow(clippy::all)]\n{unused}"), &[], (1, 10), "allow(clippy::all)"),
+        ("outer allow", format!("#[allow(unused)]\n{unused}"), &[], (1, 9), "allow(unused)"),
+        (
+            "requested lint",
+            format!("#[expect(clippy::unwrap_used)]\n{unwrap}"),
+            &["clippy::unwrap_used"],
+            (1, 10),
+            "expect(clippy::unwrap_used)",
+        ),
+        (
+            "with a reason",
+            format!("#[expect(unused_variables, reason = \"later\")]\n{unused}"),
+            &[],
+            (1, 10),
+            "expect(unused_variables)",
+        ),
+        (
+            "cfg_attr",
+            format!("#[cfg_attr(all(), allow(unused_variables))]\n{unused}"),
+            &[],
+            (1, 25),
+            "allow(unused_variables)",
+        ),
+        (
+            "inner cfg_attr",
+            format!("#![cfg_attr(not(test), allow(unused_variables))]\n{unused}"),
+            &[],
+            (1, 30),
+            "allow(unused_variables)",
+        ),
+        (
+            "inside a function",
+            "pub fn f(o: Option<u8>) -> u8 {\n    #![allow(unused_variables)]\n    let x = 1;\n    o.unwrap_or(0)\n}\n"
+                .into(),
+            &[],
+            (2, 14),
+            "allow(unused_variables)",
+        ),
+        // Built by the learner's own macro from an identifier: no `#[allow`
+        // in the text, but the compiler sees it.
+        (
+            "macro-built",
+            format!(
+                "macro_rules! q {{\n    ($a:ident, $i:item) => {{ #[$a(unused_variables)] $i }};\n}}\nq!(allow, {});\n",
+                unused.trim_end()
+            ),
+            &[],
+            (2, 35),
+            "allow(unused_variables)",
+        ),
+    ];
+    for (name, source, lints, at, attribute) in cases {
+        let mut r = req(Language::Rust, &source, tests);
+        r.lints = lints.iter().map(|l| l.to_string()).collect();
+        let out = build(&b, r).await;
+        let silenced: Vec<_> = out.diagnostics.iter().filter(|d| d.code.as_deref() == Some("lint_silenced")).collect();
+        assert_eq!(silenced.len(), 1, "{name}: {:#?}", out.diagnostics);
+        let d = silenced[0];
+        assert_eq!((d.severity, d.file, (d.line, d.column)), (Severity::Warning, DiagnosticFile::Source, at), "{name}");
+        assert_eq!(
+            d.message,
+            format!(
+                "This exercise judges your code by its warnings: remove `{attribute}`, which switches some of them off."
+            ),
+            "{name}"
+        );
+        assert!(d.rendered.contains(&format!("--> src/lib.rs:{}:{}", at.0, at.1)), "{name}: {}", d.rendered);
+        // A warning: the tests still run, and the lint check fails.
+        assert!(out.wasm.is_some(), "{name}: {:#?}", out.diagnostics);
+    }
 }
+
+/// `allow`s that a dependency's macro or derive puts in its own expansion
+/// are its author's, not the learner's, and keep working: `tokio::select!`
+/// binds each branch's pattern a second time under `#[allow(unused_variables)]`.
+#[tokio::test]
+async fn rust_dependencies_macros_and_derives_build_clean() {
+    let Some(b) = builder() else { return };
+    let tests = "#[test]\nfn t() {}\n";
+    let cases = [
+        ("tokio::select! (a reference solution)", SELECT_SOLUTION),
+        ("join!, try_join!, pin!, futures::select!", MACROS),
+        ("thiserror and serde derives", DERIVES),
+    ];
+    for (name, source) in cases {
+        let out = build(&b, req(Language::Rust, source, tests)).await;
+        assert!(out.diagnostics.is_empty(), "{name}: {:#?}", out.diagnostics);
+        assert!(out.wasm.is_some(), "{name}");
+    }
+}
+
+/// Requested lints fire on the learner's code inside the macros they call.
+/// (Code a learner's own `macro_rules!` generates is linted as clippy lints
+/// it anywhere: rustc's lints fire in it, and clippy, like `cargo clippy`,
+/// skips most of its lints inside macro expansions.)
+#[tokio::test]
+async fn rust_requested_lints_fire_inside_macro_arguments() {
+    let Some(b) = builder() else { return };
+    let tests = "#[test]\nfn t() {}\n";
+    let cases = [
+        ("println!", "pub fn f(x: Option<u8>) {\n    println!(\"{}\", x.unwrap());\n}\n", 2),
+        (
+            "select!",
+            "pub async fn f(x: Option<u8>) -> u8 {\n    tokio::select! {\n        v = std::future::ready(x) => v.unwrap(),\n    }\n}\n",
+            3,
+        ),
+    ];
+    for (name, source, line) in cases {
+        let mut r = req(Language::Rust, source, tests);
+        r.lints = vec!["clippy::unwrap_used".into()];
+        let out = build(&b, r).await;
+        let found: Vec<_> = out.diagnostics.iter().map(|d| (d.code.as_deref().unwrap_or(""), d.file, d.line)).collect();
+        assert_eq!(found, [("clippy::unwrap_used", DiagnosticFile::Source, line)], "{name}: {:#?}", out.diagnostics);
+    }
+    // Clippy's deny-by-default correctness lints still fail the lint check.
+    let out = build(&b, req(Language::Rust, "pub fn same(a: u32) -> bool {\n    a == a\n}\n", tests)).await;
+    assert!(codes(&out).contains(&"clippy::eq_op"), "{:#?}", out.diagnostics);
+    assert!(out.diagnostics.iter().all(|d| d.severity == Severity::Warning));
+}
+
+const SELECT_SOLUTION: &str = r#"use bytes::{Buf, BytesMut};
+use std::io;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::{Instant, interval_at};
+
+pub async fn read_frames<R, F>(mut conn: R, every: Duration, mut heartbeat: F) -> io::Result<Vec<u64>>
+where
+    R: AsyncRead + Unpin,
+    F: FnMut(),
+{
+    let mut frames = Vec::new();
+    let mut buf = BytesMut::with_capacity(64);
+    let mut ticks = interval_at(Instant::now() + every, every);
+    loop {
+        while buf.len() >= 8 {
+            frames.push(buf.get_u64());
+        }
+        tokio::select! {
+            res = conn.read_buf(&mut buf) => match res? {
+                0 if buf.is_empty() => return Ok(frames),
+                0 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "connection closed in the middle of a frame",
+                    ));
+                }
+                _ => {}
+            },
+            _ = ticks.tick() => heartbeat(),
+        }
+    }
+}
+"#;
+
+const MACROS: &str = r#"use futures::FutureExt;
+use std::future::ready;
+
+pub async fn all() -> Result<u8, std::io::Error> {
+    let (a, b) = tokio::join!(ready(1u8), ready(2u8));
+    let (c, d) = tokio::try_join!(async { Ok::<u8, std::io::Error>(3) }, async { Ok(4) })?;
+    let fut = ready(5u8);
+    tokio::pin!(fut);
+    let e = (&mut fut).await;
+    let mut x = ready(6u8).fuse();
+    let mut y = ready(7u8).fuse();
+    let g = futures::select! { v = x => v, w = y => w };
+    let h = tokio::select! { v = ready(8u8) => v, else => 0 };
+    Ok(a + b + c + d + e + g + h)
+}
+"#;
+
+const DERIVES: &str = r#"#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("bad input: {0}")]
+    Bad(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub user_id: u32,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+"#;
 
 #[tokio::test]
 async fn rust_extra_lints_fire_only_when_requested() {
@@ -277,6 +469,29 @@ async fn go_vet_and_staticcheck_findings_are_warnings() {
     assert!(vet.contains(&(DiagnosticFile::Tests, 6)), "{:#?}", out.diagnostics);
     assert!(codes(&out).contains(&"SA4018"), "staticcheck: {:#?}", out.diagnostics);
     assert_scrubbed(&out);
+}
+
+/// staticcheck drops findings a `//lint:ignore` or `//lint:file-ignore`
+/// directive names; in the learner's file each is a warning of its own.
+#[tokio::test]
+async fn go_lint_ignore_directives_are_reported() {
+    let Some(b) = builder() else { return };
+    let tests = "package exercise\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F() != 2 {\n\t\tt.Fatal()\n\t}\n}\n";
+    let line = "package exercise\n\nfunc F() int {\n\tx := 2\n\t//lint:ignore SA4018 I know\n\tx = x\n\treturn x\n}\n";
+    let file = "//lint:file-ignore SA4018 the whole file\n\npackage exercise\n\nfunc F() int {\n\tx := 2\n\tx = x\n\treturn x\n}\n";
+    for (source, at, directive) in [(line, (5, 2), "//lint:ignore"), (file, (1, 1), "//lint:file-ignore")] {
+        let out = build(&b, req(Language::Go, source, tests)).await;
+        let d = out.diagnostics.iter().find(|d| d.code.as_deref() == Some("lint_silenced")).expect("reported");
+        assert_eq!((d.severity, d.file, (d.line, d.column)), (Severity::Warning, DiagnosticFile::Source, at));
+        assert_eq!(
+            d.message,
+            format!(
+                "This exercise judges your code by its warnings: remove the `{directive}` directive, which hides staticcheck's findings."
+            )
+        );
+        assert!(!codes(&out).contains(&"SA4018"), "staticcheck honours it: {:#?}", out.diagnostics);
+        assert!(out.wasm.is_some());
+    }
 }
 
 #[tokio::test]

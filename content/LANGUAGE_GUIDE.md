@@ -233,7 +233,12 @@ Fields that differ from the Python and JavaScript form:
   `exercise_test` to test only the exported API). There is no `entry` and no `tests` list.
 - `lints` (optional) adds lints to the defaults for the learner's file. The defaults are rustc's warnings
   and `clippy::all` for Rust, `go vet` and staticcheck's default checks for Go. Add a lint by name when
-  it is the point of the exercise (`clippy::unwrap_used`, `clippy::clone_on_ref_ptr`).
+  it is the point of the exercise (`clippy::unwrap_used`, `clippy::clone_on_ref_ptr`). Any `allow` or
+  `expect` attribute in the learner's Rust (`#![allow(clippy::all)]`, `#[expect(dead_code)]`, through
+  `cfg_attr` or a macro), and any staticcheck `//lint:ignore` or `//lint:file-ignore` directive in their
+  Go, is itself a warning that fails the lint check, so neither a starter nor a solution may contain one.
+  Attributes inside a dependency's macros and derives (`tokio::select!`, `#[derive(Deserialize)]`) are
+  theirs and are fine.
 - `forbid` (optional) is a list of `{pattern, message}`: a regular expression matched against the
   learner's file with comments removed (string literals are kept as written, so a rule can match an
   import path such as `"sync/atomic"`), and what to tell them when it matches. Patterns use the
@@ -284,6 +289,12 @@ Designing the gate for "Make it idiomatic":
   the behaviour (`a_missing_key_is_its_own_variant`, `TestStopsWhenContextIsCancelled`). Three to eight
   tests. A failing test should say what was expected: `assert_eq!` with both values, `t.Errorf("Load(%q)
   = %v, want %v", …)` in the Go convention (got before want).
+- **The verdict is deterministic.** The same code must get the same result every time. A test whose
+  outcome depends on which ready branch `select!` or `select` happens to pick, on map iteration order,
+  or on real time will record a learner's attempt as solved once and failed the next. Where a mistake
+  shows only some of the time, repeat the scenario inside the test until it shows every time (fifty
+  rounds under simulated time cost nothing), and confirm it: the reference solution passes 200 runs out
+  of 200 and the mistake fails 200 out of 200.
 - **A fixed solution must be warning-free.** Check the reference solution under the default lints plus
   the exercise's `lints`. Do not leave unrelated warnings in a starter (an unused import, a dead
   parameter) unless removing them is part of the task.
