@@ -15,7 +15,14 @@ make run                  # terminal 1
 make conformance M=m2     # terminal 2: 52 tests
 ```
 
-Your own handler tests come with it, and are faster: the reference's 34 API test cases ran in 0.05 s, the suite's 52 tests in 2.6 s. Expect eight to twelve hours, as an estimate; most of it goes into the edges of decoding and the order of checks. One thing will look broken and is not: `go test ./...` fails in `internal/memstore`, whose test calls the store contract you write in milestone 3. Run `go test ./internal/job/ ./internal/api/` until then.
+Your own handler tests come with it, and are faster: the reference's 37 API test cases ran in 0.05 s, the suite's 52 tests in 2.7 s. Expect eight to twelve hours, as an estimate; most of it goes into the edges of decoding and the order of checks. `go test ./...` goes green with this milestone, but one green line checks nothing yet: `internal/memstore`'s test calls the store contract you write in milestone 3, which is still a stub, and `go test -v ./internal/memstore/` says so:
+
+```text
+=== RUN   TestStore
+    storetest.go:22: TODO(milestone 3): the store contract is not written yet
+--- SKIP: TestStore (0.00s)
+PASS
+```
 
 ## The decisions this milestone forces
 
@@ -24,12 +31,12 @@ Your own handler tests come with it, and are faster: the reference's 34 API test
 Go 1.22's `ServeMux` patterns do most of the routing: `"POST /v1/queues/{queue}/jobs"`, `"GET /v1/jobs/{id}"`, `r.PathValue("id")`, the most specific pattern winning whatever the registration order ([net/http done right](/learn/go/services-in-go/net-http-done-right), "Routing with Go 1.22 patterns"). The same lesson lists what the mux still does not do, and one gap is exactly this API's problem: the mux writes its own 404 and 405 bodies, in plain text. Register only the endpoints and a wrong method gets a correct status and the wrong body:
 
 ```text
-$ curl -s -i -X PUT http://127.0.0.1:18508/v1/jobs/0190f5c2-0000-7000-8000-000000000001
+$ curl -s -i -X PUT http://127.0.0.1:18507/v1/jobs/0190f5c2-0000-7000-8000-000000000001
 HTTP/1.1 405 Method Not Allowed
 Allow: DELETE, GET, HEAD
 Content-Type: text/plain; charset=utf-8
 X-Content-Type-Options: nosniff
-X-Request-Id: 95be934e-6767-45f7-98a6-37b8b750ae44
+X-Request-Id: 3bcc1ff3-e332-43be-9e62-f5892b7f4685
 Content-Length: 19
 
 Method Not Allowed
@@ -51,7 +58,7 @@ Every handler returns an `error`, and one function turns errors into statuses. T
 
 ### Where does the request id come from, and what wraps what?
 
-`observe` wraps the whole mux, so every response carries an `X-Request-Id`, including the mux's 404s and the 413s. It adopts the client's id only if it matches `^[A-Za-z0-9._-]{1,128}$` (anything else could forge or garble log lines), otherwise makes a UUID, sets the response header before calling the next handler, and puts the id in the request's context under an unexported key type. Milestone 5 hangs the access log and the metrics on the same wrapper. The order rule is net/http done right's onion ("Recovery, deadlines, and the order of the onion"): the request id outermost, so that everything inside can read it.
+`observe` wraps the whole mux, so every response carries an `X-Request-Id`, including the mux's 404s and the 413s. It adopts the client's id only if it matches `^[A-Za-z0-9._-]{1,128}$` (anything else could forge or garble log lines), otherwise makes a UUID, sets the response header before calling the next handler, and puts the id in the request's context under an unexported key type. Milestone 5 hangs the access log, the metrics and the recovery of a handler's panic on the same wrapper. The order rule is net/http done right's onion ("Recovery, deadlines, and the order of the onion"): the request id outermost, so that everything inside can read it.
 
 ### Why is the store an interface, and why is it declared in `api`?
 
@@ -74,10 +81,10 @@ Here is a `complete` handler that passes nearly everything. It decodes the body 
 FAIL: test_errors_are_checked_in_the_spec_order (m2_http.ValidationTest.test_errors_are_checked_in_the_spec_order)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "…/conformance/m2_http.py", line 194, in test_errors_are_checked_in_the_spec_order
+  File "…/conformance/m2_http.py", line 195, in test_errors_are_checked_in_the_spec_order
     self.assertError(self.client.post(unknown, {"result": 1}), 400, "invalid_request", "400 before 404")
 …
-AssertionError: 400 before 404: POST /v1/jobs/156a394f-b9d0-4f12-afae-4b1a8a574381/complete answered 404, want 400. Body: {"error":{"code":"not_found","message":"job not found: 156a394f-b9d0-4f12-afae-4b1a8a574381"}}
+AssertionError: 400 before 404: POST /v1/jobs/9c36f78c-1996-47bf-a63c-3ec549e73d25/complete answered 404, want 400. Body: {"error":{"code":"not_found","message":"job not found: 9c36f78c-1996-47bf-a63c-3ec549e73d25"}}
 ```
 
 Read the last line first: the label the test gave this assertion (`400 before 404`), the request, what came back and what was wanted. The traceback's line from `m2_http.py` shows the request in full: a `complete` for a random id, with a body that has `result` and no `worker`. Two things are wrong with that request, and the server reported the later one. The specification's rule, under "Errors":
@@ -103,14 +110,14 @@ Each of these was reproduced in a scratch copy of the reference, with its main c
     --- FAIL: TestRequestErrors/member_in_another_case (0.00s)
         api_test.go:102: POST /v1/queues/q/jobs = 201 "", want 400 "invalid_request" (body map[attempt:0 … payload:map[] …])
 FAIL
-FAIL	example.com/jobq/internal/api	0.050s
+FAIL	example.com/jobq/internal/api	0.052s
 ```
 
 The suite says the same at the wire, and adds the consequence, since each of those requests created a job:
 
 ```text
-AssertionError: member named twice: POST /v1/queues/t-1wqr7b5g32q4/jobs answered 201, want 400. Body: {"id":"01a26fb2-…","queue":"t-1wqr7b5g32q4","state":"queued","payload":{"a":1},…
-AssertionError: member in another case: POST /v1/queues/t-1wqr7b5g32q4/jobs answered 201, want 400. Body: …
+AssertionError: member named twice: POST /v1/queues/t-x1ds3asb1svn/jobs answered 201, want 400. Body: {"id":"01a26ffa-…","queue":"t-x1ds3asb1svn","state":"queued","payload":{"a":1},…
+AssertionError: member in another case: POST /v1/queues/t-x1ds3asb1svn/jobs answered 201, want 400. Body: …
 AssertionError: 2 != 0 : a rejected request creates nothing
 ```
 
@@ -119,17 +126,17 @@ v1 matches `"Payload"` to the `payload` field and lets the last of two `payload`
 **Comparing with `==`.** Write `case err == job.ErrNotFound:` in `writeError`. `go vet` and staticcheck both stay quiet. Half the 404s survive, because the handler's id parser returns the bare sentinel for a malformed id, while the store wraps it with the id it could not find:
 
 ```text
-$ curl -s -w ' %{http_code}\n' http://127.0.0.1:18507/v1/jobs/not-a-uuid
+$ curl -s -w ' %{http_code}\n' http://127.0.0.1:18504/v1/jobs/not-a-uuid
 {"error":{"code":"not_found","message":"job not found"}}
  404
-$ curl -s -w ' %{http_code}\n' http://127.0.0.1:18507/v1/jobs/0190f5c2-0000-7000-8000-000000000001
+$ curl -s -w ' %{http_code}\n' http://127.0.0.1:18504/v1/jobs/0190f5c2-0000-7000-8000-000000000001
 {"error":{"code":"internal","message":"internal error"}}
  500
 ```
 
 Four suite tests fail with `answered 500, want 404`, and the log records a 500 at level error for each unknown job. The 500 did not leak anything, which is the boundary doing its job; it was simply the wrong status.
 
-**A read without the lock.** "`Get` only reads, so it needs no lock" is a habit from Python, where the interpreter lock made a dictionary read safe. Go's maps are not safe for a read concurrent with a write. The suite does not see it: its milestone-2 requests come one at a time, and all 52 passed against a copy built with `-race` that logged no race. A handler test that sends enqueues and reads from four goroutines does see it. Run ten times without the race detector, it passed three times and seven times killed the test binary:
+**A read without the lock.** "`Get` only reads, so it needs no lock" is a habit from Python, where the interpreter lock made a dictionary read safe. Go's maps are not safe for a read concurrent with a write. The suite does not see it: its milestone-2 requests come one at a time, and all 52 passed against a copy built with `-race` that logged no race. A handler test that sends enqueues and reads from four goroutines does see it. Run ten times without the race detector, it passed four times and six times killed the test binary:
 
 ```text
 fatal error: concurrent map read and map write
@@ -141,16 +148,16 @@ With `-race` it failed five runs out of five, naming both lines:
 ```text
 WARNING: DATA RACE
 …
-      …/internal/memstore/memstore.go:74 +0x8c
-…
       …/internal/memstore/memstore.go:65 +0x5f3
---- FAIL: TestParallelRequests (0.04s)
+…
+      …/internal/memstore/memstore.go:74 +0x8c
+--- FAIL: TestParallelRequests (0.11s)
     testing.go:1867: race detected during execution of test
 ```
 
 A `fatal error` is not a panic: no `recover` catches it, so in production the whole server exits. [Sharing memory safely](/learn/go/concurrency/sharing-memory-safely) covers what the detector finds and what it cannot; the lesson for this store is that every method takes the lock, reads included, and that `make test` runs with `-race` for a reason.
 
-**The request id set too late.** Move `w.Header().Set("X-Request-Id", id)` after `next.ServeHTTP`. The access log still carries the right id, because the context did; the client gets none, because headers are sent with the first write and changes after that are ignored. Sixteen suite subtests fail, beginning with:
+**The request id set too late.** Move `w.Header().Set("X-Request-Id", id)` below the call that runs the next handler. The access log still carries the right id, because the context did; the client gets none, because headers are sent with the first write and changes after that are ignored. Sixteen suite subtests fail, beginning with:
 
 ```text
 AssertionError: None != 'abc' : a sane X-Request-Id is echoed
@@ -262,7 +269,52 @@ The request type is anonymous and local, one per endpoint, with pointers for pre
 
 The default is the 500, so an error nobody anticipated is safe by construction. For the four sentinels, the message sent is `err.Error()`, the wrapped chain: safe only because every layer that wraps them in this module adds client-safe text (a job id). That is a convention, not a guarantee; a store that wrapped `ErrNotFound` with a SQL fragment would leak it. Sending the sentinel's own text would be stricter, at the cost of the id in the message.
 
-**One mutex, and no recovery.** The in-memory store's `update` locks, finds the job, applies the transition in place and returns a copy. One `sync.Mutex` rather than a `RWMutex` is right here: nearly every request writes, so a read-write lock would add machinery and buy nothing. The reference also has no recovery middleware, and that is a choice a competent reviewer could push back on. A handler that panics (a nil map, in a scratch copy) leaves the client with `curl: (52) Empty reply from server`, and the server's log with one WARN line from `net/http` holding the stack, with no `request_id` and no access-log line, because `observe` never got control back. A `Recover` inside `observe`, as net/http done right builds, would turn it into a logged, counted 500 at the cost of one deferred call per request.
+**One mutex.** The in-memory store's `update` locks, finds the job, applies the transition in place and returns a copy. One `sync.Mutex` rather than a `RWMutex` is right here: nearly every request writes, so a read-write lock would add machinery and buy nothing.
+
+**A panic is a 500 like any other.** `observe` does not call the next handler directly; it calls `serve`, which recovers:
+
+```go repo:capstones/go/reference/internal/api/observe.go
+func (s *Server) serve(next http.Handler, w *statusRecorder, r *http.Request) (aborted bool) {
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		if v == http.ErrAbortHandler {
+			panic(v)
+		}
+		err := fmt.Errorf("handler panicked: %v\n%s", v, debug.Stack())
+		if !w.started {
+			s.writeError(w, r, err) // logs it, as it logs every 5xx
+			return
+		}
+		s.logger.LogAttrs(r.Context(), slog.LevelError, "request failed",
+			slog.Int("status", w.status), slog.String("error", err.Error()))
+		aborted = true
+	}()
+	next.ServeHTTP(w, r)
+	return false
+}
+```
+
+Without it, `net/http` recovers the panic itself, but only to drop the connection and print the stack on its own logger, with no response, no request id and no access-log line. With it, a handler made to panic on a nil map in a scratch copy answered with the API's error, and the log carried the panic under the request's id, followed by the access-log line:
+
+```text
+$ curl -s -i -H 'X-Request-Id: req-42' http://127.0.0.1:18505/v1/queues/q/stats
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+X-Request-Id: req-42
+Content-Length: 57
+
+{"error":{"code":"internal","message":"internal error"}}
+```
+
+```text
+{"time":"…","level":"ERROR","msg":"request failed","status":500,"error":"handler panicked: assignment to entry in nil map\ngoroutine 57 [running]:\nruntime/debug.Stack()…","request_id":"req-42"}
+{"time":"…","level":"INFO","msg":"request","method":"GET","path":"/v1/queues/q/stats","route":"/v1/queues/{queue}/stats","status":500,"duration_ms":0.271723,"request_id":"req-42"}
+```
+
+The two exceptions are deliberate. `http.ErrAbortHandler` is a handler's own request to drop the connection, so it passes through; and once the response has started, a 500 can no longer be sent, so the request is logged and the connection dropped. What stays open is whether to keep serving at all. Recovering assumes the panic left nothing shared half-changed. The store's lock is released by its `defer`, but a transition that panicked halfway through stays half-applied in the map, and later requests see it. A team that would rather restart than serve from state it cannot trust would log and count the panic, then exit the process (re-panicking is not enough: `net/http` would recover that too); the cost is every request in flight on the process, for one bad one.
 
 ### The same milestone in Rust
 
@@ -372,7 +424,7 @@ In Go, the order is the order of statements in each handler, visible and easy to
   options: ["It panics, and a recovery middleware turns that into a 500", "It can stop the process with `fatal error: concurrent map read and map write`", "It is safe: map reads are atomic, only concurrent writes race", "It returns stale jobs now and then, but never fails"]
   answer: 1
   explanation: >-
-    The runtime detects some concurrent map access and stops the program with a fatal error, which recover cannot catch, so a server would exit. The program here did so on every run, and a handler test of the same mistake crashed seven runs out of ten; with -race it was reported every time. Every method of the store takes the lock.
+    The runtime detects some concurrent map access and stops the program with a fatal error, which recover cannot catch, so a server would exit. The program here did so on every run, and a handler test of the same mistake crashed six runs out of ten; with -race it was reported every time. Every method of the store takes the lock.
 - q: >-
     A teammate moves `Store` out of package `api` into a new package `store`, next to a `store.NewMemory` and a `store.NewPostgres`, "so that everything about storage is in one place". What is the strongest review comment?
   options: ["Approve, but make the stores return `store.Store` rather than concrete types", "Approve, as long as the interface keeps exactly the same nine methods", "The handlers are the consumer; the interface belongs in `api`, and the stores need not import it", "Split it into nine one-method interfaces, since small interfaces are idiomatic"]
