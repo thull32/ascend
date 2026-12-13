@@ -187,11 +187,16 @@ Traced for the request that hits the broken store, one step at a time:
 
 `crates/core/src/error.rs` opens with the rule: variants are semantic, "what went wrong for the caller", not "which library failed". `crates/api/src/error.rs` holds the only mapping. Its core, from the repository:
 
-```rust fragment
+```rust repo:crates/api/src/error.rs
 let status = match &e {
     AppError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
     AppError::Unauthorized => StatusCode::UNAUTHORIZED,
-    // ... one arm per variant, no wildcard ...
+    AppError::Forbidden => StatusCode::FORBIDDEN,
+    AppError::NotFound(_) => StatusCode::NOT_FOUND,
+    AppError::Conflict(_) => StatusCode::CONFLICT,
+    AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+    AppError::AiDisabled | AppError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
+    AppError::AiUpstream(_) => StatusCode::BAD_GATEWAY,
     AppError::Database(_) | AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
 };
 // Internal details are logged, never returned.
