@@ -52,8 +52,10 @@ which one you left for a neighbour.
 
 ### What changes in the depth bar
 
-- **Complete code** means the code compiles on the pinned toolchain (Rust 1.98, edition 2024; Go 1.27),
-  or fails exactly as shown. Compile every block you write (see "Code blocks" below for how a block is
+- **Complete code** means the code compiles on the pinned toolchain (edition 2024 for Rust), or fails
+  exactly as shown. The versions are in `crates/builder/toolchain/rust-version` and `go-version`, the one
+  source of truth: learners' code is compiled with exactly those, and so is every lesson block in CI. Write
+  against them, not your local `stable` (`scripts/check_code_blocks.py` says when yours differs). Compile every block you write (see "Code blocks" below for how a block is
   compiled and marked). Paste real compiler output for any error or warning you show; never write one
   from memory. Trim long output with a line saying what was cut.
 - **Quantified** applies where the lesson makes a claim about cost (a clone, an allocation, dynamic
