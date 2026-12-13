@@ -167,7 +167,10 @@ async fn process<A: Api>(
     };
     // The losers of the race are dropped here. Dropping the handler cancels
     // it (it is written to allow that); dropping a heartbeat in flight is
-    // harmless, since a heartbeat only extends a lease.
+    // harmless, since a heartbeat only extends a lease. The report below is
+    // not raced against `abandon`: a job whose handler has finished is
+    // reported even if the drain runs out meanwhile (the client's request
+    // timeout bounds it), since dropping the report would waste the work.
     let reported = match outcome {
         Outcome::Finished(Ok(result)) => {
             info!("job succeeded");
