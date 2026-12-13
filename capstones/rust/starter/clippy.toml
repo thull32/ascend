@@ -1,0 +1,5 @@
+# Tests may unwrap: a panic there is a failed test with a message, which is
+# what a test is for. Outside tests, `[lints.clippy]` in Cargo.toml forbids it.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

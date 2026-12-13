@@ -1,0 +1,5 @@
+# rustfmt's defaults. The file exists so that rustfmt stops looking here
+# rather than use the settings of a directory above this project (Ascend's
+# own, when this project sits inside it): the code is formatted the same
+# wherever it is checked out.
+style_edition = "2024"
