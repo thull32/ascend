@@ -195,7 +195,10 @@ async fn the_api_runs_test_binaries_through_the_service() {
     let outcome = remote.run_program(program("test t ... ok\n", 0)).await.unwrap();
     assert_eq!(outcome.load_error, None);
     assert_eq!(outcome.tests.iter().map(|t| t.passed).collect::<Vec<_>>(), [true, false]);
-    assert_eq!(outcome.tests[1].output, "test t ... ok\n");
+    // What the learner is shown: `t`'s own report line is framing; for `u`
+    // it is another test's line, so it stays.
+    assert_eq!(outcome.tests[0].output, "");
+    assert_eq!(outcome.tests[1].output, "test t ... ok");
     // Bigger than /grade's 4 MiB limit: /run takes modules up to 32 MiB.
     let outcome = remote.run_program(program("test t ... ok\n", 12 << 20)).await.unwrap();
     assert_eq!(outcome.load_error, None);

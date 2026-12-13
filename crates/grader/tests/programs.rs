@@ -359,20 +359,28 @@ const FD_WRITE: (&str, &str) = ("wasi_snapshot_preview1", "fd_write");
 #[tokio::test]
 async fn the_pass_rule_needs_the_exact_line_and_a_clean_exit() {
     let Some(g) = grader() else { return };
+    // The last column is what the learner is shown: the harness's framing for
+    // the selected test is gone, anything else stays.
     let cases = [
-        (TestHarness::Libtest, "running 1 test\ntest t ... ok\n", "t", true),
-        (TestHarness::Libtest, "test t ... ok\n", "u", false),
-        (TestHarness::Libtest, "test t ... okay\n", "t", false),
-        (TestHarness::Libtest, "running 0 tests\n", "t", false),
-        (TestHarness::GoTest, "=== RUN   TestT\n--- PASS: TestT (0.00s)\nPASS\n", "TestT", true),
-        (TestHarness::GoTest, "--- PASS: TestT (0.00s)\n", "TestTT", false),
-        (TestHarness::GoTest, "testing: warning: no tests to run\nPASS\n", "TestT", false),
+        (TestHarness::Libtest, "running 1 test\ntest t ... ok\n", "t", true, ""),
+        (TestHarness::Libtest, "test t ... ok\n", "u", false, "test t ... ok"),
+        (TestHarness::Libtest, "test t ... okay\n", "t", false, "test t ... okay"),
+        (TestHarness::Libtest, "running 0 tests\n", "t", false, "running 0 tests"),
+        (TestHarness::GoTest, "=== RUN   TestT\n--- PASS: TestT (0.00s)\nPASS\n", "TestT", true, ""),
+        (TestHarness::GoTest, "--- PASS: TestT (0.00s)\n", "TestTT", false, "--- PASS: TestT (0.00s)"),
+        (
+            TestHarness::GoTest,
+            "testing: warning: no tests to run\nPASS\n",
+            "TestT",
+            false,
+            "testing: warning: no tests to run",
+        ),
     ];
-    for (harness, stdout, name, pass) in cases {
+    for (harness, stdout, name, pass, shown) in cases {
         let o = g.run_program(job(harness, &wasi_module(stdout, FD_WRITE), &[name], 1000)).await.unwrap();
         assert_eq!(o.load_error, None, "{stdout:?}");
         assert_eq!(passed(&o), [pass], "{harness:?} {stdout:?} {name}: {}", summary(&o));
-        assert_eq!(o.tests[0].output, stdout);
+        assert_eq!(o.tests[0].output, shown, "{stdout:?}");
     }
 }
 

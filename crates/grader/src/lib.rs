@@ -187,8 +187,11 @@ pub struct TestRun {
     /// The binary exited cleanly and its harness reported this exact test as
     /// passed.
     pub passed: bool,
-    /// The test's stdout and stderr interleaved (the tail, at most 8 KiB): the
-    /// panic message, `t.Errorf` lines, the learner's own prints.
+    /// What the learner is shown: the test's stdout and stderr interleaved,
+    /// without the harness's framing (libtest's `running 1 test` and report
+    /// line, Go's `=== RUN` and `--- PASS`/`FAIL` lines for this test): the
+    /// learner's own prints, the panic message, `t.Errorf` lines. At most
+    /// 8 KiB: all of it, or its start and its end.
     pub output: String,
     pub ms: f64,
     /// Why the test was stopped, if the sandbox stopped it (time, stack) or

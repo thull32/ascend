@@ -18,7 +18,7 @@ use wasmtime_wasi::p1;
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{I32Exit, WasiCtxBuilder};
 
-use crate::sandbox::{Host, Inner, TICK, internal, on_own_thread, tail};
+use crate::sandbox::{Host, Inner, TICK, current_thread, internal, on_own_thread, tail, ticks};
 use crate::{GradeError, Grader, ProgramJob, ProgramOutcome, Stop, TestHarness, TestRun};
 
 /// The largest test binary accepted. A Go test binary that imports
@@ -123,9 +123,7 @@ fn run_program_blocking(inner: &Inner, job: ProgramJob) -> Result<ProgramOutcome
         }
     };
     drop(job.wasm);
-    // The guest runs on fibers driven by this thread; the runtime is only
-    // there for WASI's async calls and the per-test deadline.
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(internal)?;
+    let runtime = current_thread()?;
     let tests =
         job.tests.iter().map(|name| runtime.block_on(run_test(inner, &pre, job.harness, name, per_test))).collect();
     Ok(ProgramOutcome { load_error: None, tests, budget, elapsed: started.elapsed() })
@@ -247,7 +245,7 @@ async fn run_test(
         .build();
     let mut store = Store::new(&inner.programs.engine, Host { wasi: wasi.build_p1(), limits });
     store.limiter(|h| &mut h.limits);
-    store.set_epoch_deadline((limit.as_millis() / TICK.as_millis()).max(1) as u64);
+    store.set_epoch_deadline(ticks(limit));
     store.epoch_deadline_trap();
 
     let started = Instant::now();
@@ -264,6 +262,7 @@ async fn run_test(
     drop(store);
 
     let text = String::from_utf8_lossy(&output.contents()).into_owned();
+    let shown = learner_output(harness, name, &text);
     let (clean, stopped) = match result {
         Err(_) => (false, Some(Stop::TimeLimit)),
         Ok(Ok(())) => (true, None),
@@ -285,7 +284,7 @@ async fn run_test(
                     }
                     None => clip(&format!("{e:#}")),
                 };
-                let detail = match tail(text.as_bytes()) {
+                let detail = match tail(shown.as_bytes()) {
                     t if t.is_empty() => cause,
                     t => format!("{t}\n{cause}"),
                 };
@@ -293,8 +292,125 @@ async fn run_test(
             }
         },
     };
+    // Decided on everything the binary printed; only what is shown is cleaned.
     let passed = clean && stopped.is_none() && reported_pass(harness, name, &text);
-    TestRun { passed, output: excerpt(&text), ms, stopped }
+    TestRun { passed, output: excerpt(&shown), ms, stopped }
+}
+
+/// A test's output as the learner should see it: what the test and the code
+/// under test printed, and the failure message, without the harness's own
+/// framing for this test. Only framing that names this test (or, in Go, its
+/// subtests) goes, so a learner's print that looks like it stays, and so
+/// does anything another test would have printed. Leading and trailing
+/// blank lines go too.
+fn learner_output(harness: TestHarness, name: &str, text: &str) -> String {
+    let mut lines = match harness {
+        TestHarness::Libtest => libtest_output(name, text),
+        TestHarness::GoTest => go_output(name, text),
+    };
+    let blank = |l: &&str| l.trim().is_empty();
+    while lines.last().is_some_and(blank) {
+        lines.pop();
+    }
+    let first = lines.iter().position(|l| !blank(l)).unwrap_or(lines.len());
+    lines[first..].join("\n")
+}
+
+/// Libtest: drops `running 1 test`, the `test NAME ... ok|FAILED|ignored`
+/// report (keeping the text of a partial line it was appended to), the
+/// `failures:` summary and `test result:` line, and the hint to set
+/// `RUST_BACKTRACE`. On `wasm32-wasip1` a failing test aborts before the
+/// report and summary; they are dropped for a run that gets that far.
+fn libtest_output<'a>(name: &str, text: &'a str) -> Vec<&'a str> {
+    let reports = ["ok", "FAILED", "ignored"].map(|r| format!("test {name} ... {r}"));
+    let listed = format!("    {name}");
+    let captured = format!("---- {name} stdout ----");
+    let mut out = Vec::new();
+    let mut after_failures = false;
+    for line in text.lines() {
+        let was_after_failures = std::mem::replace(&mut after_failures, line == "failures:");
+        if let Some(report) = reports.iter().find(|r| line.ends_with(r.as_str())) {
+            let own = &line[..line.len() - report.len()];
+            if !own.is_empty() {
+                out.push(own);
+            }
+        } else if !(line == "running 1 test"
+            || line == "failures:"
+            || (was_after_failures && line == listed)
+            || line == captured
+            || line.starts_with("test result: ")
+            || line == "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace")
+        {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// `go test -v`: drops the `=== RUN|PAUSE|CONT|NAME` lines for this test and
+/// its subtests, its own `--- PASS|FAIL` line, passing subtests' lines, and
+/// the closing `PASS`/`FAIL`/`exit status`. Keeps failing and skipped
+/// subtests' lines and every `file.go:NN: message` line from `t.Log`,
+/// `t.Errorf` and the like, each one level less indented (the level the
+/// dropped lines framed them with).
+fn go_output<'a>(name: &str, text: &'a str) -> Vec<&'a str> {
+    let ours =
+        |rest: &str| rest.is_empty() || rest == name || rest.strip_prefix(name).is_some_and(|r| r.starts_with('/'));
+    let own_results = ["PASS", "FAIL"].map(|r| format!("--- {r}: {name} ("));
+    let mut out = Vec::new();
+    let mut in_message = false;
+    for line in text.lines() {
+        // A partial line the test printed keeps its text.
+        let event = ["=== RUN   ", "=== PAUSE ", "=== CONT  ", "=== NAME  "]
+            .iter()
+            .filter_map(|e| line.rfind(e).map(|at| (at, &line[at + e.len()..])))
+            .find(|(_, rest)| ours(rest));
+        let own_result = own_results.iter().find_map(|r| line.rfind(r.as_str())).filter(|_| line.ends_with(')'));
+        if let Some(at) = event.map(|(at, _)| at).or(own_result) {
+            if at > 0 {
+                out.push(&line[..at]);
+            }
+            in_message = false;
+            continue;
+        }
+        let indented = line.strip_prefix("    ");
+        if let Some(sub) = indented.filter(|l| l.trim_start().starts_with("--- ")) {
+            in_message = false;
+            let result = sub.trim_start().strip_prefix("--- ").unwrap_or_default();
+            if !result.starts_with(&format!("PASS: {name}/")) {
+                out.push(sub);
+            }
+        } else if let Some(message) = indented.filter(|l| is_go_log_line(l)) {
+            in_message = true;
+            out.push(message);
+        } else if let Some(more) = indented.filter(|l| in_message && l.starts_with("    ")) {
+            out.push(more);
+        } else {
+            in_message = false;
+            out.push(line);
+        }
+    }
+    while let Some(last) = out.last() {
+        let closing = ["PASS", "FAIL"].contains(last)
+            || last.strip_prefix("exit status ").is_some_and(|n| n.parse::<i32>().is_ok())
+            || last.trim().is_empty();
+        if !closing {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
+/// Whether a line (with Go's indentation already removed) starts a message
+/// from `t.Log`, `t.Errorf` and the like: `file.go:NN: text`.
+fn is_go_log_line(line: &str) -> bool {
+    let Some((place, _)) = line.split_once(": ") else { return false };
+    let Some((file, number)) = place.rsplit_once(':') else { return false };
+    file.ends_with(".go")
+        && !file.contains(char::is_whitespace)
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// At most [`OUTPUT_TAIL`] bytes of a test's output: all of it, or its start
@@ -357,6 +473,88 @@ mod tests {
         assert!(!reported_pass(TestHarness::GoTest, "TestAd", out));
         assert!(!reported_pass(TestHarness::GoTest, "TestAddMore", out));
         assert!(!reported_pass(TestHarness::GoTest, "TestAdd", "--- FAIL: TestAdd (0.00s)"));
+    }
+
+    /// Output captured from the fixtures in `tests/fixtures/{rust,go}` (Go
+    /// 1.27.1, Rust 1.98.1, wasm32-wasip1), with build paths replaced by `/build`
+    /// and `/usr/local/go`.
+    macro_rules! captured {
+        ($name:literal) => {
+            include_str!(concat!("../tests/fixtures/output/", $name, ".txt"))
+        };
+    }
+
+    #[test]
+    fn libtest_framing_is_removed() {
+        let clean = |name, text| learner_output(TestHarness::Libtest, name, text);
+        assert_eq!(clean("passes", captured!("rust_pass")), "learner output from a passing test");
+        // `print!` without a newline: libtest's report lands on the same line.
+        assert_eq!(
+            clean("prints_then_passes", captured!("rust_pass_partial_line")),
+            "and some stderr\nno newline here"
+        );
+        assert_eq!(
+            clean("fails_an_assertion", captured!("rust_assertion")),
+            "thread 'main' (1) panicked at /build/tests.rs:33:5:\n\
+             assertion `left == right` failed: two and two\n  left: 4\n right: 5"
+        );
+        assert_eq!(
+            clean("panics_in_learner_code", captured!("rust_panic")),
+            "thread 'main' (1) panicked at /build/tests.rs:11:5:\n\
+             index out of bounds: the len is 3 but the index is 7"
+        );
+        // Where panics unwind, libtest reports and summarises a failure too.
+        let unwound = "\nrunning 1 test\nhello\nthread 'main' panicked at src/lib.rs:3:5:\nboom\n\
+                       test t ... FAILED\n\nfailures:\n\nfailures:\n    t\n\n\
+                       test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n\n";
+        assert_eq!(clean("t", unwound), "hello\nthread 'main' panicked at src/lib.rs:3:5:\nboom");
+        // Only this test's framing goes: a learner's look-alike stays, and so
+        // would another test's report.
+        let other = "running 1 test\n    t\ntest u ... ok\nrunning 2 tests\ntest t ... ok\n";
+        assert_eq!(clean("t", other), "    t\ntest u ... ok\nrunning 2 tests");
+    }
+
+    #[test]
+    fn go_test_framing_is_removed() {
+        let clean = |name, text| learner_output(TestHarness::GoTest, name, text);
+        assert_eq!(
+            clean("TestLogs", captured!("go_pass_log")),
+            "learner output\nexercise_test.go:37: a note from the test\nexercise_test.go:38: Add(2, 3) = 5"
+        );
+        assert_eq!(clean("TestFailsAnAssertion", captured!("go_errorf")), "exercise_test.go:31: Add(2, 2) = 4, want 5");
+        // The failing subtest's line says which case the message is from; the
+        // message's own second line keeps its indentation under it.
+        assert_eq!(
+            clean("TestSubtests", captured!("go_subtest")),
+            "exercise_test.go:45: Add(2, 2) = 4, want 5\n    second line\n--- FAIL: TestSubtests/2+2 (0.00s)"
+        );
+        let panic = clean("TestPanics", captured!("go_panic"));
+        assert!(
+            panic.starts_with(
+                "panic: runtime error: index out of range [7] with length 3 [recovered, repanicked]\n\n\
+                 goroutine 7 [running]:\ntesting.tRunner.func1.2("
+            ),
+            "{panic}"
+        );
+        assert!(panic.contains("\nexercise.Nth(...)\n\t/build/exercise.go:16\n"), "{panic}");
+        assert!(
+            panic.ends_with(
+                "\ncreated by testing.(*T).Run in goroutine 1\n\t/usr/local/go/src/testing/testing.go:2258 +0x54"
+            ),
+            "{panic}"
+        );
+        assert!(!panic.contains("--- FAIL") && !panic.contains("=== RUN"), "{panic}");
+        let deadlock = clean("TestDeadlock", captured!("go_deadlock"));
+        assert!(
+            deadlock.starts_with("fatal error: all goroutines are asleep - deadlock!\n\ngoroutine 1"),
+            "{deadlock}"
+        );
+        assert!(deadlock.contains("exercise.TestDeadlock(") && !deadlock.contains("=== RUN"), "{deadlock}");
+        // A partial line keeps its text; a learner's `PASS` mid-output stays;
+        // another test's framing would stay; the closing lines go.
+        let edge = "=== RUN   TestT\nPASS\nno newline=== RUN   TestT/a\n    --- PASS: TestT/a (0.00s)\n\
+                    === RUN   TestTT\n    indented by the learner\npartial--- FAIL: TestT (0.00s)\nFAIL\nexit status 1\n";
+        assert_eq!(clean("TestT", edge), "PASS\nno newline\n=== RUN   TestTT\n    indented by the learner\npartial");
     }
 
     #[test]

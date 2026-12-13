@@ -1,0 +1,24 @@
+=== RUN   TestDeadlock
+fatal error: all goroutines are asleep - deadlock!
+
+goroutine 1 [chan receive]:
+testing.(*T).Run(0x4fa248, {0x14b9c, 0xc}, 0x374038)
+	/usr/local/go/src/testing/testing.go:2266 +0x55
+testing.runTests.func1(0x4fa248)
+	/usr/local/go/src/testing/testing.go:2742 +0x3
+testing.tRunner(0x4fa248, 0x591bd0)
+	/usr/local/go/src/testing/testing.go:2193 +0x12
+testing.runTests({0x135df, 0x8}, {0x135df, 0x8}, 0x48c228, {0x3b6278, 0x11, 0x11}, {0x0, 0x0, ...})
+	/usr/local/go/src/testing/testing.go:2740 +0x49
+testing.(*M).Run(0x4caf00)
+	/usr/local/go/src/testing/testing.go:2600 +0x73
+main.main()
+	_testmain.go:78 +0x3
+
+goroutine 7 [chan receive]:
+exercise.TestDeadlock(0x4fa488)
+	/build/exercise_test.go:102 +0x3
+testing.tRunner(0x4fa488, 0x374038)
+	/usr/local/go/src/testing/testing.go:2193 +0x12
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:2258 +0x54
