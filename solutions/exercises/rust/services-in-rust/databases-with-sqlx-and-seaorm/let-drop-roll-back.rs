@@ -8,32 +8,40 @@ pub enum BankError {
     Unavailable,
 }
 
-#[allow(
-    async_fn_in_trait,
-    reason = "the tests run on one thread; no Send bound is needed"
-)]
+/// The methods are declared as `fn ... -> impl Future<Output = ...> + Send`
+/// rather than `async fn`, so every implementation's future is `Send` and a
+/// caller can `tokio::spawn` it. Implementations may still be `async fn`.
 pub trait Bank {
     type Tx: Transaction;
 
     /// `BEGIN` on a pooled connection.
-    async fn begin(&self) -> Result<Self::Tx, BankError>;
+    fn begin(&self) -> impl Future<Output = Result<Self::Tx, BankError>> + Send;
 }
 
 /// Like `sqlx::Transaction`: dropping one that was neither committed nor
 /// rolled back rolls it back.
-#[allow(
-    async_fn_in_trait,
-    reason = "the tests run on one thread; no Send bound is needed"
-)]
 pub trait Transaction {
     /// `UPDATE accounts SET balance = balance - $2 WHERE id = $1 AND balance >= $2`
-    async fn debit(&mut self, account: &str, cents: u64) -> Result<(), BankError>;
+    fn debit(
+        &mut self,
+        account: &str,
+        cents: u64,
+    ) -> impl Future<Output = Result<(), BankError>> + Send;
     /// `UPDATE accounts SET balance = balance + $2 WHERE id = $1`
-    async fn credit(&mut self, account: &str, cents: u64) -> Result<(), BankError>;
+    fn credit(
+        &mut self,
+        account: &str,
+        cents: u64,
+    ) -> impl Future<Output = Result<(), BankError>> + Send;
     /// `INSERT INTO transfers (...) VALUES (...) RETURNING id`
-    async fn record(&mut self, from: &str, to: &str, cents: u64) -> Result<u64, BankError>;
-    async fn commit(self) -> Result<(), BankError>;
-    async fn rollback(self) -> Result<(), BankError>;
+    fn record(
+        &mut self,
+        from: &str,
+        to: &str,
+        cents: u64,
+    ) -> impl Future<Output = Result<u64, BankError>> + Send;
+    fn commit(self) -> impl Future<Output = Result<(), BankError>> + Send;
+    fn rollback(self) -> impl Future<Output = Result<(), BankError>> + Send;
 }
 
 /// Moves `cents` from one account to another and returns the transfer's id.

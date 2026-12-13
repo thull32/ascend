@@ -24,25 +24,41 @@ pub enum DbError {
 }
 
 /// One method is one SQL statement, one round trip to the database.
-#[allow(
-    async_fn_in_trait,
-    reason = "the tests run on one thread; no Send bound is needed"
-)]
+///
+/// The methods are declared as `fn ... -> impl Future<Output = ...> + Send`
+/// rather than `async fn`, so every implementation's future is `Send` and a
+/// caller can `tokio::spawn` it. Implementations may still be `async fn`.
 pub trait Store {
     /// `SELECT ... FROM orders WHERE customer = $1 ORDER BY id`
-    async fn orders_for(&self, customer: u64) -> Result<Vec<Order>, DbError>;
+    fn orders_for(&self, customer: u64)
+    -> impl Future<Output = Result<Vec<Order>, DbError>> + Send;
     /// `SELECT ... FROM order_lines WHERE order_id = $1 ORDER BY id`
-    async fn lines_for(&self, order_id: u64) -> Result<Vec<Line>, DbError>;
+    fn lines_for(&self, order_id: u64) -> impl Future<Output = Result<Vec<Line>, DbError>> + Send;
     /// `SELECT ... FROM order_lines WHERE order_id = ANY($1) ORDER BY order_id, id`
-    async fn lines_for_orders(&self, order_ids: &[u64]) -> Result<Vec<Line>, DbError>;
+    fn lines_for_orders(
+        &self,
+        order_ids: &[u64],
+    ) -> impl Future<Output = Result<Vec<Line>, DbError>> + Send;
     /// `SELECT EXISTS (SELECT 1 FROM enrolments WHERE user_id = $1 AND track = $2)`
-    async fn is_enrolled(&self, user: u64, track: &str) -> Result<bool, DbError>;
+    fn is_enrolled(
+        &self,
+        user: u64,
+        track: &str,
+    ) -> impl Future<Output = Result<bool, DbError>> + Send;
     /// `INSERT INTO enrolments (user_id, track) VALUES ($1, $2)`: fails with
     /// `UniqueViolation` if the row exists.
-    async fn insert_enrolment(&self, user: u64, track: &str) -> Result<(), DbError>;
+    fn insert_enrolment(
+        &self,
+        user: u64,
+        track: &str,
+    ) -> impl Future<Output = Result<(), DbError>> + Send;
     /// `INSERT ... ON CONFLICT (user_id, track) DO NOTHING`: returns whether a
     /// row was inserted.
-    async fn insert_enrolment_if_absent(&self, user: u64, track: &str) -> Result<bool, DbError>;
+    fn insert_enrolment_if_absent(
+        &self,
+        user: u64,
+        track: &str,
+    ) -> impl Future<Output = Result<bool, DbError>> + Send;
 }
 
 #[derive(Debug, PartialEq, Eq)]

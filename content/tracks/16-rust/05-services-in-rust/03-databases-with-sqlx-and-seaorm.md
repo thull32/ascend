@@ -590,7 +590,10 @@ prompt: |
     enrolled", and the second insert fails on the unique constraint. Make it one statement that
     cannot race, and keep enrolling twice harmless.
 
-  Leave the types and the `Store` trait as they are. Done when the tests pass and clippy is quiet.
+  The trait declares its methods the way a public async trait should, as `fn ... -> impl
+  Future<Output = T> + Send`, so every implementation's future can be spawned; the fake
+  implements them with `async fn`. Leave the types and the `Store` trait as they are. Done when
+  the tests pass and clippy is quiet.
 languages: [rust]
 starter:
   rust: |
@@ -619,25 +622,41 @@ starter:
     }
 
     /// One method is one SQL statement, one round trip to the database.
-    #[allow(
-        async_fn_in_trait,
-        reason = "the tests run on one thread; no Send bound is needed"
-    )]
+    ///
+    /// The methods are declared as `fn ... -> impl Future<Output = ...> + Send`
+    /// rather than `async fn`, so every implementation's future is `Send` and a
+    /// caller can `tokio::spawn` it. Implementations may still be `async fn`.
     pub trait Store {
         /// `SELECT ... FROM orders WHERE customer = $1 ORDER BY id`
-        async fn orders_for(&self, customer: u64) -> Result<Vec<Order>, DbError>;
+        fn orders_for(&self, customer: u64)
+        -> impl Future<Output = Result<Vec<Order>, DbError>> + Send;
         /// `SELECT ... FROM order_lines WHERE order_id = $1 ORDER BY id`
-        async fn lines_for(&self, order_id: u64) -> Result<Vec<Line>, DbError>;
+        fn lines_for(&self, order_id: u64) -> impl Future<Output = Result<Vec<Line>, DbError>> + Send;
         /// `SELECT ... FROM order_lines WHERE order_id = ANY($1) ORDER BY order_id, id`
-        async fn lines_for_orders(&self, order_ids: &[u64]) -> Result<Vec<Line>, DbError>;
+        fn lines_for_orders(
+            &self,
+            order_ids: &[u64],
+        ) -> impl Future<Output = Result<Vec<Line>, DbError>> + Send;
         /// `SELECT EXISTS (SELECT 1 FROM enrolments WHERE user_id = $1 AND track = $2)`
-        async fn is_enrolled(&self, user: u64, track: &str) -> Result<bool, DbError>;
+        fn is_enrolled(
+            &self,
+            user: u64,
+            track: &str,
+        ) -> impl Future<Output = Result<bool, DbError>> + Send;
         /// `INSERT INTO enrolments (user_id, track) VALUES ($1, $2)`: fails with
         /// `UniqueViolation` if the row exists.
-        async fn insert_enrolment(&self, user: u64, track: &str) -> Result<(), DbError>;
+        fn insert_enrolment(
+            &self,
+            user: u64,
+            track: &str,
+        ) -> impl Future<Output = Result<(), DbError>> + Send;
         /// `INSERT ... ON CONFLICT (user_id, track) DO NOTHING`: returns whether a
         /// row was inserted.
-        async fn insert_enrolment_if_absent(&self, user: u64, track: &str) -> Result<bool, DbError>;
+        fn insert_enrolment_if_absent(
+            &self,
+            user: u64,
+            track: &str,
+        ) -> impl Future<Output = Result<bool, DbError>> + Send;
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -669,19 +688,22 @@ starter:
     }
 test_file:
   rust: |
-    use std::cell::{Cell, RefCell};
     use std::collections::HashSet;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use exercise::*;
 
     /// An in-memory `Store` that counts statements. Every call yields to the
     /// runtime first, as a real round trip would, so concurrent callers interleave.
+    /// It is `Sync` (a `Mutex` and an atomic), so its futures are `Send` as the
+    /// trait requires.
     #[derive(Default)]
     struct FakeStore {
         orders: Vec<Order>,
         lines: Vec<Line>,
-        enrolments: RefCell<HashSet<(u64, String)>>,
-        queries: Cell<usize>,
+        enrolments: Mutex<HashSet<(u64, String)>>,
+        queries: AtomicUsize,
     }
 
     impl FakeStore {
@@ -705,7 +727,7 @@ test_file:
         }
 
         async fn round_trip(&self) {
-            self.queries.set(self.queries.get() + 1);
+            self.queries.fetch_add(1, Ordering::Relaxed);
             tokio::task::yield_now().await;
         }
     }
@@ -743,14 +765,19 @@ test_file:
 
         async fn is_enrolled(&self, user: u64, track: &str) -> Result<bool, DbError> {
             self.round_trip().await;
-            Ok(self.enrolments.borrow().contains(&(user, track.to_owned())))
+            Ok(self
+                .enrolments
+                .lock()
+                .unwrap()
+                .contains(&(user, track.to_owned())))
         }
 
         async fn insert_enrolment(&self, user: u64, track: &str) -> Result<(), DbError> {
             self.round_trip().await;
             if self
                 .enrolments
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .insert((user, track.to_owned()))
             {
                 Ok(())
@@ -763,7 +790,8 @@ test_file:
             self.round_trip().await;
             Ok(self
                 .enrolments
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .insert((user, track.to_owned())))
         }
     }
@@ -790,9 +818,9 @@ test_file:
         let history = order_history(&store, 7).await.unwrap();
         assert_eq!(history.len(), 50);
         assert!(
-            store.queries.get() <= 2,
+            store.queries.load(Ordering::Relaxed) <= 2,
             "50 orders should cost at most 2 queries (orders, then all their lines), made {}",
-            store.queries.get()
+            store.queries.load(Ordering::Relaxed)
         );
     }
 
@@ -808,7 +836,7 @@ test_file:
         let store = FakeStore::default();
         assert_eq!(enrol(&store, 1, "rust").await, Ok(()));
         assert_eq!(enrol(&store, 1, "rust").await, Ok(()));
-        assert_eq!(store.enrolments.borrow().len(), 1);
+        assert_eq!(store.enrolments.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -818,7 +846,11 @@ test_file:
         let (a, b) = tokio::join!(enrol(&store, 1, "rust"), enrol(&store, 1, "rust"));
         assert_eq!(a, Ok(()), "first request");
         assert_eq!(b, Ok(()), "second request: a double click is not an error");
-        assert_eq!(store.enrolments.borrow().len(), 1, "one enrolment row");
+        assert_eq!(
+            store.enrolments.lock().unwrap().len(),
+            1,
+            "one enrolment row"
+        );
     }
 
     #[tokio::test]
@@ -826,7 +858,7 @@ test_file:
         let store = FakeStore::default();
         enrol(&store, 1, "rust").await.unwrap();
         assert_eq!(
-            store.queries.get(),
+            store.queries.load(Ordering::Relaxed),
             1,
             "check-then-insert is two round trips and a race; one statement does both"
         );
@@ -835,6 +867,7 @@ hints:
   - "The trait already has a batch query: `lines_for_orders` takes every order id at once (`WHERE order_id = ANY($1)`)."
   - "Group the lines by `order_id` in a `HashMap<u64, Vec<Line>>`, then walk the orders in their original order and take each one's lines out of the map."
   - "`insert_enrolment_if_absent` is `INSERT ... ON CONFLICT DO NOTHING`: the database's constraint decides, in one round trip, so there is no gap between a check and an insert."
+  - "Calling a trait method declared as `fn ... -> impl Future` is the same as calling an `async fn`: `store.lines_for_orders(&ids).await?`. Why the trait is written that way is in [async traits and lifetimes](/learn/rust/concurrency-and-async/async-traits-and-lifetimes)."
 time_limit_ms: 3000
 ```
 
@@ -850,7 +883,9 @@ prompt: |
 
   The reviewer asks for the shape sqlx's documentation describes: a transaction that is dropped
   before `commit` rolls back, so the function is its happy path with `?`. No `.rollback(` calls
-  and no `Err(e) =>` arms in `transfer`. Leave the traits and `BankError` as they are.
+  and no `Err(e) =>` arms in `transfer`. The traits declare their methods as `fn ... -> impl
+  Future<Output = T> + Send`, the form an `async fn` desugars to with the `Send` bound written
+  in; you still call them with `.await`. Leave the traits and `BankError` as they are.
 
   Done when the tests still pass, clippy is quiet, and neither pattern remains.
 languages: [rust]
@@ -866,32 +901,40 @@ starter:
         Unavailable,
     }
 
-    #[allow(
-        async_fn_in_trait,
-        reason = "the tests run on one thread; no Send bound is needed"
-    )]
+    /// The methods are declared as `fn ... -> impl Future<Output = ...> + Send`
+    /// rather than `async fn`, so every implementation's future is `Send` and a
+    /// caller can `tokio::spawn` it. Implementations may still be `async fn`.
     pub trait Bank {
         type Tx: Transaction;
 
         /// `BEGIN` on a pooled connection.
-        async fn begin(&self) -> Result<Self::Tx, BankError>;
+        fn begin(&self) -> impl Future<Output = Result<Self::Tx, BankError>> + Send;
     }
 
     /// Like `sqlx::Transaction`: dropping one that was neither committed nor
     /// rolled back rolls it back.
-    #[allow(
-        async_fn_in_trait,
-        reason = "the tests run on one thread; no Send bound is needed"
-    )]
     pub trait Transaction {
         /// `UPDATE accounts SET balance = balance - $2 WHERE id = $1 AND balance >= $2`
-        async fn debit(&mut self, account: &str, cents: u64) -> Result<(), BankError>;
+        fn debit(
+            &mut self,
+            account: &str,
+            cents: u64,
+        ) -> impl Future<Output = Result<(), BankError>> + Send;
         /// `UPDATE accounts SET balance = balance + $2 WHERE id = $1`
-        async fn credit(&mut self, account: &str, cents: u64) -> Result<(), BankError>;
+        fn credit(
+            &mut self,
+            account: &str,
+            cents: u64,
+        ) -> impl Future<Output = Result<(), BankError>> + Send;
         /// `INSERT INTO transfers (...) VALUES (...) RETURNING id`
-        async fn record(&mut self, from: &str, to: &str, cents: u64) -> Result<u64, BankError>;
-        async fn commit(self) -> Result<(), BankError>;
-        async fn rollback(self) -> Result<(), BankError>;
+        fn record(
+            &mut self,
+            from: &str,
+            to: &str,
+            cents: u64,
+        ) -> impl Future<Output = Result<u64, BankError>> + Send;
+        fn commit(self) -> impl Future<Output = Result<(), BankError>> + Send;
+        fn rollback(self) -> impl Future<Output = Result<(), BankError>> + Send;
     }
 
     /// Moves `cents` from one account to another and returns the transfer's id.
@@ -931,31 +974,32 @@ starter:
     }
 test_file:
   rust: |
-    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
-    use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use exercise::*;
 
     /// An in-memory bank. A transaction applies its statements to a private copy
     /// of the balances and publishes them on commit, so uncommitted work is
-    /// invisible; dropping it uncommitted counts as a rollback, as in sqlx.
+    /// invisible; dropping it uncommitted counts as a rollback, as in sqlx. It is
+    /// `Send` and `Sync` (an `Arc`, a `Mutex` and atomics), as the traits require.
     #[derive(Default)]
     struct Ledger {
-        balances: RefCell<HashMap<String, u64>>,
-        transfers: Cell<u64>,
-        fail_record: Cell<bool>,
-        fail_commit: Cell<bool>,
-        begun: Cell<u32>,
-        committed: Cell<u32>,
-        rolled_back: Cell<u32>,
+        balances: Mutex<HashMap<String, u64>>,
+        transfers: AtomicU64,
+        fail_record: AtomicBool,
+        fail_commit: AtomicBool,
+        begun: AtomicU32,
+        committed: AtomicU32,
+        rolled_back: AtomicU32,
     }
 
     #[derive(Clone)]
-    struct FakeBank(Rc<Ledger>);
+    struct FakeBank(Arc<Ledger>);
 
     struct FakeTx {
-        ledger: Rc<Ledger>,
+        ledger: Arc<Ledger>,
         balances: HashMap<String, u64>,
         finished: bool,
     }
@@ -966,18 +1010,21 @@ test_file:
             for (name, cents) in accounts {
                 ledger
                     .balances
-                    .borrow_mut()
+                    .lock()
+                    .unwrap()
                     .insert(name.to_string(), *cents);
             }
-            FakeBank(Rc::new(ledger))
+            FakeBank(Arc::new(ledger))
         }
 
         fn balance(&self, account: &str) -> u64 {
-            self.0.balances.borrow()[account]
+            self.0.balances.lock().unwrap()[account]
         }
 
         fn open_transactions(&self) -> u32 {
-            self.0.begun.get() - self.0.committed.get() - self.0.rolled_back.get()
+            self.0.begun.load(Ordering::Relaxed)
+                - self.0.committed.load(Ordering::Relaxed)
+                - self.0.rolled_back.load(Ordering::Relaxed)
         }
     }
 
@@ -986,10 +1033,10 @@ test_file:
 
         async fn begin(&self) -> Result<FakeTx, BankError> {
             tokio::task::yield_now().await;
-            self.0.begun.set(self.0.begun.get() + 1);
+            self.0.begun.fetch_add(1, Ordering::Relaxed);
             Ok(FakeTx {
-                ledger: Rc::clone(&self.0),
-                balances: self.0.balances.borrow().clone(),
+                ledger: Arc::clone(&self.0),
+                balances: self.0.balances.lock().unwrap().clone(),
                 finished: false,
             })
         }
@@ -999,9 +1046,7 @@ test_file:
         fn finish_rolled_back(&mut self) {
             if !self.finished {
                 self.finished = true;
-                self.ledger
-                    .rolled_back
-                    .set(self.ledger.rolled_back.get() + 1);
+                self.ledger.rolled_back.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -1035,22 +1080,22 @@ test_file:
 
         async fn record(&mut self, _from: &str, _to: &str, _cents: u64) -> Result<u64, BankError> {
             tokio::task::yield_now().await;
-            if self.ledger.fail_record.get() {
+            if self.ledger.fail_record.load(Ordering::Relaxed) {
                 return Err(BankError::Unavailable);
             }
-            Ok(self.ledger.transfers.get() + 1)
+            Ok(self.ledger.transfers.load(Ordering::Relaxed) + 1)
         }
 
         async fn commit(mut self) -> Result<(), BankError> {
             tokio::task::yield_now().await;
-            if self.ledger.fail_commit.get() {
+            if self.ledger.fail_commit.load(Ordering::Relaxed) {
                 // A failed COMMIT leaves nothing applied; the drop below rolls back.
                 return Err(BankError::Unavailable);
             }
             self.finished = true;
-            *self.ledger.balances.borrow_mut() = std::mem::take(&mut self.balances);
-            self.ledger.transfers.set(self.ledger.transfers.get() + 1);
-            self.ledger.committed.set(self.ledger.committed.get() + 1);
+            *self.ledger.balances.lock().unwrap() = std::mem::take(&mut self.balances);
+            self.ledger.transfers.fetch_add(1, Ordering::Relaxed);
+            self.ledger.committed.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
 
@@ -1077,7 +1122,7 @@ test_file:
         assert_eq!(transfer(&bank, "alice", "bob", 1_500).await, Ok(1));
         assert_eq!(bank.balance("alice"), 3_500);
         assert_eq!(bank.balance("bob"), 2_500);
-        assert_eq!(bank.0.committed.get(), 1, "one commit");
+        assert_eq!(bank.0.committed.load(Ordering::Relaxed), 1, "one commit");
         assert_eq!(bank.open_transactions(), 0, "no transaction left open");
     }
 
@@ -1094,7 +1139,7 @@ test_file:
         );
         assert_eq!((bank.balance("alice"), bank.balance("bob")), (5_000, 1_000));
         assert_eq!(
-            bank.0.rolled_back.get(),
+            bank.0.rolled_back.load(Ordering::Relaxed),
             1,
             "the transaction is rolled back"
         );
@@ -1111,14 +1156,14 @@ test_file:
             5_000,
             "the debit must not survive a failed credit"
         );
-        assert_eq!(bank.0.rolled_back.get(), 1);
+        assert_eq!(bank.0.rolled_back.load(Ordering::Relaxed), 1);
         assert_eq!(bank.open_transactions(), 0, "no transaction left open");
     }
 
     #[tokio::test]
     async fn a_failed_record_undoes_both_updates() {
         let bank = bank();
-        bank.0.fail_record.set(true);
+        bank.0.fail_record.store(true, Ordering::Relaxed);
         assert_eq!(
             transfer(&bank, "alice", "bob", 100).await,
             Err(BankError::Unavailable)
@@ -1130,7 +1175,7 @@ test_file:
     #[tokio::test]
     async fn a_failed_commit_is_reported_and_leaves_nothing_open() {
         let bank = bank();
-        bank.0.fail_commit.set(true);
+        bank.0.fail_commit.store(true, Ordering::Relaxed);
         assert_eq!(
             transfer(&bank, "alice", "bob", 100).await,
             Err(BankError::Unavailable)
@@ -1164,6 +1209,7 @@ forbid:
 hints:
   - "`?` returns from `transfer`, which drops `tx`; the fake transaction, like sqlx's, counts that as a rollback."
   - "Only the success path needs to say anything: `tx.commit().await?;` and then `Ok(id)`."
+  - "The `+ Send` on the traits' futures changes nothing for `transfer`; [async traits and lifetimes](/learn/rust/concurrency-and-async/async-traits-and-lifetimes) explains why a public trait spells it out."
 time_limit_ms: 3000
 ```
 
