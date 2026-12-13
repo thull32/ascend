@@ -735,9 +735,9 @@ test_file:
     	s := NewStats(func() time.Time {
     		mu.Lock()
     		n++
-    		now := at(n)
+    		now, slow := at(n), n%3
     		mu.Unlock()
-    		for range n % 3 { // a slow clock reading, sometimes
+    		for range slow { // a slow clock reading, sometimes
     			runtime.Gosched()
     		}
     		return now

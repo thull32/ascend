@@ -722,9 +722,10 @@ test_file:
     		if _, err := call(t, s, skus, 4); err != nil {
     			t.Fatalf("Prices: %v", err)
     		}
-    		// The limit plus the goroutine running Prices, with one spare.
-    		if n := s.mostGoroutines.Load(); n > 6 {
-    			t.Errorf("most goroutines alive during a lookup: %d, want at most 6 for 1000 SKUs and a limit of 4 (start a goroutine only when it may run)", n)
+    		// The limit, plus the goroutine running Prices, plus room for
+    		// goroutines that have finished their lookup and are exiting.
+    		if n := s.mostGoroutines.Load(); n > 8 {
+    			t.Errorf("most goroutines alive during a lookup: %d, want at most 8 for 1000 SKUs and a limit of 4 (start a goroutine only when it may run)", n)
     		}
     	})
     }
