@@ -1,6 +1,8 @@
 //! Configuration from the environment, for both programs.
 //!
-//! Milestone 5 (use the defaults, by hand, in milestones 2 to 4). Design a
+//! Milestone 5. Until then, read each variable plainly as its milestone needs
+//! it (`std::env::var` with SPEC.md's default; the starter README lists which
+//! milestone's checks set which variables). Then design a
 //! typed struct for each program, `ServerConfig` and `WorkerConfig`, read
 //! once at start-up from the variables in SPEC.md's tables: nothing else in
 //! the crate reads the environment. A bad value stops the program with a

@@ -13,9 +13,22 @@ both new in 1.27), Docker (for Postgres, from milestone 3) and Python 3.11+ (for
 suite). The race detector (`make test`) needs cgo, so a C compiler. `make help` lists the targets.
 
 The starter compiles and passes `make lint` as it is, thanks to `staticcheck.conf`, which switches off
-the three checks that unwritten code trips. Delete it when the last `TODO` is gone. `go.mod` already
-requires every module the reference uses (pgx, the Prometheus client, `golang.org/x/sync`, go-cmp,
-and staticcheck as a `go tool`), so do not run `go mod tidy` until you import them.
+the three checks that unwritten code trips. Delete it when the last `TODO` is gone. `go.mod` requires
+what the starter imports (pgx, go-cmp, and staticcheck as a `go tool`). When you first import another
+module, `go get` it as the build error says: `golang.org/x/sync` at milestone 4 and
+`github.com/prometheus/client_golang` at milestone 5.
+
+Each milestone's checks need only that milestone's work and the earlier ones'. They do start your
+programs with environment variables, though, so read each variable as you reach it, plainly
+(with the `getenv` that `main` hands `run`, and SPEC.md's default); milestone 5 gathers them into package `env`, validates them
+and reports bad values:
+
+| From milestone | Server | Worker |
+|---|---|---|
+| 2 | `JOBQ_ADDR`, `JOBQ_BACKOFF_SCALE_MS` (the suite expects 20; `make run` sets it) | |
+| 3 | `DATABASE_URL`, `JOBQ_DB_TIMEOUT_MS` | |
+| 4 | `JOBQ_SHUTDOWN_TIMEOUT_MS` | `JOBQ_URL`, `JOBQ_QUEUE`, `JOBQ_WORKER_ID`, `JOBQ_CONCURRENCY`, `JOBQ_LEASE_SECONDS`, `JOBQ_POLL_MS`, `JOBQ_SHUTDOWN_TIMEOUT_MS` |
+| 5 | `JOBQ_LOG_LEVEL`; every variable validated | `JOBQ_LOG_LEVEL`; every variable validated |
 
 The lessons named below are those of the track "Go, Idiomatically", by module and lesson.
 
@@ -70,8 +83,11 @@ memory.
   `127.0.0.1:8080`) with an `http.Server`. (SPEC.md makes `DATABASE_URL` required; at this
   milestone, ignore it.)
 
-Done when `make run` in one terminal and `make conformance M=m2` in another pass. Write handler tests
-of your own with `httptest` as you go: they are faster than the suite.
+Done when `make run` in one terminal and `make conformance M=m2` in another pass, and so does
+`go test ./...`. Write handler tests of your own with `httptest` as you go: they are faster than the
+suite. (`go test ./...` is green at this milestone because the store contract that
+`memstore_test.go` runs is still a stub that skips, saying so under `go test -v`; you write it in
+milestone 3, and from then on it checks your memory store too.)
 
 Lessons: Building services: the standard library first (`net-http-done-right`, `json-and-apis`,
 `structure-and-dependency-injection`); Errors and types (`errors-are-values`); The Go way
@@ -86,9 +102,9 @@ idempotency keys that hold under concurrency, a timeout on every query.
 - `migrations/0001_create_jobs.sql`: the schema (its comment lists what it must hold), and
   `migrations.Apply`.
 - `internal/pgstore/pgstore.go`: `Store`, on `pgxpool`.
-- `internal/storetest/storetest.go`: the contract both stores must keep, as subtests; the stores'
-  test files already call `storetest.Run` (the Postgres one only when `JOBQ_TEST_DATABASE_URL` is
-  set).
+- `internal/storetest/storetest.go`: the contract both stores must keep, as subtests, in place of
+  the stub's `t.Skip`; the stores' test files already call `storetest.Run` (the Postgres one only
+  when `JOBQ_TEST_DATABASE_URL` is set). Expect it to find bugs in your memory store as well.
 - `cmd/jobq/main.go`: connect and migrate before listening; `DATABASE_URL` is required from now on.
 
 Done when `make db`, `make run`, `make conformance M=m3` and `JOBQ_TEST_DATABASE_URL=... make test`

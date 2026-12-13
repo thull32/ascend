@@ -340,8 +340,9 @@ operation that times out is **503** `unavailable`.
 Logs go to **stdout**, one **JSON object per line**, nothing else on stdout. Each line has a level in a
 member named `level` (`debug`, `info`, `warn` or `error`, any case) and a message. Lines written while
 handling a request carry the request id in a member named `request_id` (at the top level is best; the
-suite also finds it nested, so a span field works). At least one line is written per request (an access
-log line with method, path, status and duration is the usual one). Every 5xx response is logged at
+suite also finds it nested, so a span field works). Every request gets an **access log line** with its
+`request_id`, method, path, status and a member `duration_ms`: the time to serve it, in milliseconds,
+as a JSON number (fractions allowed: `0.42`). Every 5xx response is logged at
 level `error` with the underlying error's detail, under that request's id.
 
 ### Shutdown

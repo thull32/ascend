@@ -42,12 +42,49 @@ The environment the suite reads:
 | `JOBQ_WORKER_CMD` | | the command that starts your worker |
 | `DATABASE_URL` | | the database for the servers the suite starts itself; a URL, `postgres://user:password@host:port/db` (the same as the running server's is fine) |
 | `JOBQ_TEST_PORTS` | `18250-18299` | the ports the suite may bind for its own servers and proxies, on 127.0.0.1 |
+| `JOBQ_REQUIRE_ALL` | unset | `1` makes a test that needs a variable you did not set fail instead of skip (`ci.sh` sets it) |
 
-Point the two commands at **built binaries**, not `go run` or `cargo run`: the suite signals the
-process it started, and a build tool in between does not pass SIGTERM on as your program would.
+Point the two commands at **built binaries** (`make build` does it), not `go run` or `cargo run`.
+The suite signals the process it started and reads that process's exit status:
 
-Without `JOBQ_URL` reachable the whole file is skipped with a message; a test that needs a command
-or `DATABASE_URL` you did not set fails, saying which.
+- `go run` starts your program as a child. SIGTERM kills `go run` itself (it does not pass the
+  signal on), so the suite sees a death by signal instead of your exit 0, and your program carries on
+  orphaned, still holding its port.
+- `cargo run` on Linux and macOS replaces itself with your program once it is built, so the signal
+  does reach your program. But it compiles first whenever anything changed, and the suite times
+  start-up (30 s for a server to answer `/healthz`; a worker is expected to be working at once), and
+  a build that fails exits with cargo's status, not your program's. (On Windows it runs your program
+  as a child, like `go run`.)
+
+**No server, no pass.** Before anything else the suite checks, once, that a server answers at
+`JOBQ_URL`. If none does, the run fails at once with one error that names the URL it tried (the
+other files are skipped with a pointer to it), and exits non-zero:
+
+```
+ERROR: setUpModule (m2_http)
+AssertionError: no jobq server answers at JOBQ_URL=http://127.0.0.1:18200 (ConnectionRefusedError: ...).
+The suite tests a running server: start yours first, with JOBQ_BACKOFF_SCALE_MS=20 (in your project,
+`make run` in another terminal), or set JOBQ_URL to where it listens. ...
+FAILED (errors=1, skipped=3)
+```
+
+If your server was started and still is not listening, it probably exited at start-up: read its
+output.
+
+**Skips say what would run them.** A test that needs `JOBQ_SERVER_CMD`, `JOBQ_WORKER_CMD` or
+`DATABASE_URL` is skipped when it is not set (so milestone 2 can run with nothing but a server), and
+the run ends with a summary of what was skipped and which variable would enable it:
+
+```
+OK (skipped=4)
+
+jobq conformance: tests were SKIPPED because these variables are not set:
+  DATABASE_URL, the Postgres URL for the servers the suite starts itself: needed by 4 tests, e.g. ...
+  JOBQ_SERVER_CMD, the command that starts your server, a built binary: needed by 4 tests, e.g. ...
+```
+
+A milestone counts as passed only when nothing in it was skipped. Each project's `make conformance`
+sets every variable, so nothing is skipped there.
 
 ## What the suite does to your programs
 

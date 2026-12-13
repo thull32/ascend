@@ -35,7 +35,9 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			slog.String("path", r.URL.Path),
 			slog.String("route", route),
 			slog.Int("status", rec.status),
-			slog.Duration("duration", elapsed),
+			// Milliseconds as a number, rather than slog's integer
+			// nanoseconds for a Duration: what a person or a query reads.
+			slog.Float64("duration_ms", float64(elapsed)/float64(time.Millisecond)),
 		)
 	})
 }
