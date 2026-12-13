@@ -87,6 +87,8 @@ Rust
 - The Cargo Book: `https://doc.rust-lang.org/cargo/`
 - The Rustonomicon: `https://doc.rust-lang.org/nomicon/`
 - Asynchronous Programming in Rust: `https://rust-lang.github.io/async-book/`
+- Release announcements: `https://blog.rust-lang.org/` (name the release; link the post once you have
+  opened it)
 - The Tokio tutorial: `https://tokio.rs/tokio/tutorial`
 - The Rust Performance Book: `https://nnethercote.github.io/perf-book/`
 - A crate's documentation: `https://docs.rs/<crate>`
@@ -98,9 +100,12 @@ Go
 - Google's Go style guide: `https://google.github.io/styleguide/go/` (guide, decisions, best practices)
 - The Go specification: `https://go.dev/ref/spec`, and the memory model: `https://go.dev/ref/mem`
 - The Go FAQ: `https://go.dev/doc/faq`
-- The Go blog: `https://go.dev/blog/` (name the post; these four may be linked directly:
-  `https://go.dev/blog/errors-are-values`, `https://go.dev/blog/go1.13-errors`,
-  `https://go.dev/blog/pipelines`, `https://go.dev/blog/context`)
+- The Go modules reference: `https://go.dev/ref/mod`; "Organizing a Go module":
+  `https://go.dev/doc/modules/layout`; Go doc comments: `https://go.dev/doc/comment`
+- Release notes: `https://go.dev/doc/go1.<N>` (for example `https://go.dev/doc/go1.25`)
+- The Go blog: `https://go.dev/blog/` (name the post; a post may be linked directly once you have
+  opened it, for example `https://go.dev/blog/errors-are-values`, `https://go.dev/blog/go1.13-errors`,
+  `https://go.dev/blog/pipelines`, `https://go.dev/blog/context`, `https://go.dev/blog/package-names`)
 - Go Proverbs: `https://go-proverbs.github.io/`
 - A package's documentation: `https://pkg.go.dev/<import path>`
 - Staticcheck's checks: `https://staticcheck.dev/docs/checks`
