@@ -28,6 +28,7 @@ path = "lib.rs"
 
 [dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 axum = { version = "0.8", features = ["macros"] }
 tower = { version = "0.5", features = ["util", "timeout", "limit"] }
 tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "request-id", "cors"] }
