@@ -16,6 +16,9 @@ grader: ## Fetch the grader's WebAssembly runtimes (CPython, QuickJS) into runti
 	bash scripts/grader-runtimes.sh runtimes/grader
 	cargo run -q -p ascend-api -- --prepare-grader runtimes/grader
 
+builder: ## Prepare the builder's Rust and Go toolchain workspace (wasm32-wasip1) in runtimes/builder
+	bash scripts/builder-toolchains.sh runtimes/builder
+
 build: web ## Build the server (debug)
 	cargo build -p ascend-api
 
@@ -56,4 +59,4 @@ e2e: ## Run Playwright against a running server on :8080 (uses the Playwright do
 image: ## Build the production image
 	docker build -t ascend:local .
 
-.PHONY: help db web grader solutions build run dev check content quizzes minutes e2e image
+.PHONY: help db web grader builder solutions build run dev check content quizzes minutes e2e image

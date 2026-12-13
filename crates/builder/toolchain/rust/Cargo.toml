@@ -1,0 +1,39 @@
+# The crates a Rust exercise may use, and nothing else. `scripts/builder-toolchains.sh`
+# builds this template once for wasm32-wasip1; each job then compiles only the
+# learner's crate and its tests against these prebuilt libraries. Adding a
+# crate here (and to `src/lib.rs`) makes it available to every exercise:
+# prefer the standard library, and keep this list short.
+#
+# Not a member of the main workspace (see `exclude` in the root Cargo.toml).
+[package]
+name = "builder-template"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# No `rt-multi-thread`: WASI has no OS threads.
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "sync", "time", "test-util", "io-util"] }
+axum = { version = "0.8", default-features = false, features = ["json", "query"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+http-body-util = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+futures = "0.3"
+bytes = "1"
+itertools = "0.15"
+
+# The libraries jobs link against. No debug info (the wasm is stripped
+# anyway) and size-leaning optimisation: the test binary ships to the grader,
+# which compiles it before every run.
+[profile.release]
+opt-level = "s"
+debug = false
+incremental = false
+
+[workspace]
