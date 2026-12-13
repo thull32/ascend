@@ -300,13 +300,23 @@ Designing the gate for "Make it idiomatic":
   standard library, `golang.org/x/sync`, `github.com/google/go-cmp`. Anything else is a compile error
   for the learner.
 - **What the sandbox cannot do.** Tests run as WebAssembly (WASI) with no operating-system threads, no
-  sockets, no files, no environment and no subprocesses. So:
+  real sockets (nothing outside the test's own process can be reached), no files, no environment and no
+  subprocesses. So:
   - Rust: no `std::thread::spawn`, no rayon, no multi-threaded Tokio runtime. `#[tokio::test]` (current
     thread) works, as do `tokio::spawn`, channels, `select!`, timeouts and `#[tokio::test(start_paused =
-    true)]` for time. Test axum handlers with `tower::ServiceExt::oneshot`, not a listening server.
+    true)]` for time. Test axum handlers with `tower::ServiceExt::oneshot`, not a listening server:
+    `std::net` fails with "operation not supported on this platform", and the blessed crates have no
+    `tokio::net` and no `axum::serve`.
   - Go: goroutines, channels, `select`, `context`, `sync` and timers all work, on one processor. There
-    is no race detector. Test handlers with `httptest.NewRecorder`, not `httptest.NewServer`. No
-    `t.TempDir`, no `os.Getenv`.
+    is no race detector. No `t.TempDir`, no `os.Getenv`.
+  - Go's `net` package is an in-process network here (`net/net_fake.go` in the Go source): between the
+    goroutines of one test, `httptest.NewServer` (and Go 1.27's `httptest.NewTestServer`), `net.Listen`
+    with `net.Dial`, and `net.Pipe` all work, with a real `http.Client`, read deadlines and client
+    timeouts (simulated inside a `synctest` bubble). Anything else fails at once: a host name fails its
+    DNS lookup, and an address nothing in the test listens on is refused. Test a handler on its own with
+    `httptest.NewRecorder`, which is shorter; when the exercise is about the client side (timeouts,
+    retries, closing the body), start an `httptest.NewServer` and call it with a real client. Never
+    depend on the outside world.
   - Each test runs in a fresh process, so tests cannot share state, and a test that deadlocks or loops
     only fails itself. The learner sees everything a failing test printed.
   - There is one processor. A data race that is flaky on a laptop is deterministic here: it either
