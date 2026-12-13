@@ -13,7 +13,7 @@ import { useAuth } from "../lib/auth";
 import { isServerLanguage, LANG_LABEL, LINTERS, PROGRAM_FILES } from "../lib/languages";
 import { useFeatures, useInvalidateProgress } from "../lib/queries";
 import type { Diagnostic, ExerciseSpec, ForbidRule, GradedSubmission, Submission, TestCase } from "../lib/types";
-import { cn, timeAgo } from "../lib/utils";
+import { cn, plural, timeAgo } from "../lib/utils";
 import { onRunnerStatus, runTests, warmRunner } from "../runner";
 import type { RunResponse, TestResult } from "../runner/protocol";
 import { CodeEditor, markerRange, type EditorLanguage, type EditorMarker } from "./CodeEditor";
@@ -37,33 +37,31 @@ export default function ExerciseBlock({ source, lessonSlug }: Props) {
     }
   }, [source]);
   if (!spec) return <ErrorBox error="Malformed exercise block" />;
+  // The prompt is typeset as lesson prose at the small size; the title and
+  // the runner opt out of the lesson's prose styles.
   return (
-    <section className="not-prose my-8" data-testid="exercise">
-      <h3 className="mb-1 text-lg font-semibold">Exercise: {spec.title}</h3>
-      <div className="prose-ascend prose prose-sm mb-3 max-w-none text-muted">
-        <ExercisePrompt text={spec.prompt} />
+    <section className="my-8" data-testid="exercise">
+      <h3 className="not-prose mb-1 text-lg font-semibold">Exercise: {spec.title}</h3>
+      <Markdown source={spec.prompt} className="prose-ascend prose prose-sm mb-3 max-w-none text-muted" />
+      <div className="not-prose">
+        <CodeRunner
+          targetKind="exercise"
+          targetSlug={lessonSlug ? `${lessonSlug}#${spec.id}` : spec.id}
+          entry={spec.entry}
+          languages={spec.languages}
+          starter={spec.starter}
+          tests={spec.tests}
+          hints={spec.hints}
+          timeLimitMs={spec.time_limit_ms}
+          testFile={spec.test_file}
+          testNames={spec.test_names}
+          lints={spec.lints}
+          forbid={spec.forbid}
+          coachContext={lessonSlug ? { kind: "lesson", slug: lessonSlug } : undefined}
+        />
       </div>
-      <CodeRunner
-        targetKind="exercise"
-        targetSlug={lessonSlug ? `${lessonSlug}#${spec.id}` : spec.id}
-        entry={spec.entry}
-        languages={spec.languages}
-        starter={spec.starter}
-        tests={spec.tests}
-        hints={spec.hints}
-        timeLimitMs={spec.time_limit_ms}
-        testFile={spec.test_file}
-        testNames={spec.test_names}
-        lints={spec.lints}
-        forbid={spec.forbid}
-        coachContext={lessonSlug ? { kind: "lesson", slug: lessonSlug } : undefined}
-      />
     </section>
   );
-}
-
-function ExercisePrompt({ text }: { text: string }) {
-  return <Markdown source={text} />;
 }
 
 export interface CodeRunnerProps {
@@ -336,8 +334,10 @@ export function CodeRunner(props: CodeRunnerProps) {
   const allPassed = !!result && !result.compileError && passed === total;
   const limit = `${Math.round(props.timeLimitMs / 1000)}s limit`;
   const serverTests = serverRun ? props.testNames?.[language]?.length : undefined;
+  // The checks the server applies besides the tests: warnings always, the exercise's rules when it has any.
+  const serverChecks = 1 + (props.forbid && props.forbid.length > 0 ? 1 : 0);
   const headerNote = serverRun
-    ? `${serverTests != null ? `${serverTests} tests · ` : ""}${limit} per test · runs on the server`
+    ? `${serverTests != null ? `${plural(serverTests, "test")} · ` : ""}${plural(serverChecks, "check")} · ${limit} per test · runs on the server`
     : `${total} tests · ${limit}`;
 
   return (

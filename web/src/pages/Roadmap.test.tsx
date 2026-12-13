@@ -1,11 +1,13 @@
 // Elective tracks: kept apart from the phases on the curriculum page, and
 // offered for enrolment on the roadmap.
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ElectiveRow } from "./Roadmap";
 import { groupTracks } from "./Learn";
 import type { RoadmapElective, TrackOverview } from "../lib/types";
+
+afterEach(cleanup);
 
 const elective = (over: Partial<RoadmapElective> = {}): RoadmapElective => ({
   track_slug: "rust",
@@ -46,6 +48,24 @@ describe("ElectiveRow", () => {
     expect(screen.getByRole("link", { name: "Continue: Traits →" }).getAttribute("href")).toBe("/learn/rust/basics/traits");
     fireEvent.click(screen.getByRole("button", { name: "Leave" }));
     expect(onEnrol).toHaveBeenCalledWith(false);
+  });
+
+  it("counts in the singular when there is one", () => {
+    const one = { slug: "rust/errors", title: "Errors", track_slug: "rust", track_title: "Rust", description: "", estimated_hours: 0.5, lesson_count: 1, completed: 0, preference: "normal" as const, locked_by: [], first_incomplete_lesson: null };
+    row(elective({ modules: [one], lesson_count: 1, estimated_hours: 0.5 }));
+    expect(screen.getByText("1 module · 1 lesson · 30 min")).toBeTruthy();
+    cleanup();
+    row(elective({ modules: [one, { ...one, slug: "rust/traits" }], lesson_count: 0, estimated_hours: 0 }));
+    expect(screen.getByText("2 modules · 0 lessons · 0 min")).toBeTruthy();
+  });
+
+  it("is busy while its change is in flight", () => {
+    render(
+      <MemoryRouter>
+        <ElectiveRow e={elective()} canEnrol busy onEnrol={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect((screen.getByRole("button", { name: "Enrol" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("has no control when signed out", () => {

@@ -58,10 +58,12 @@ export function useSetLessonStatus() {
 }
 
 export function useSetElective() {
-  const invalidate = useInvalidateProgress();
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ track, enrolled }: { track: string; enrolled: boolean }) => api.put(`/electives/${track}`, { enrolled }),
-    onSuccess: invalidate,
+    // Stay pending until the roadmap has refetched, so the control never
+    // shows its old label as if the click had not taken.
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ["progress"] }), qc.invalidateQueries({ queryKey: ["roadmap"] })]),
   });
 }
 

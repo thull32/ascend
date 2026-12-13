@@ -2,11 +2,12 @@ import { Check, Lock, Star, StarOff } from "lucide-react";
 import { Link } from "react-router";
 import { useAuth } from "../lib/auth";
 import { useRoadmap, useSetElective, useSetModulePreference } from "../lib/queries";
-import { Badge, Button, ErrorBox, PageTitle, Progress, Spinner } from "../components/ui";
-import { cn, formatHours } from "../lib/utils";
+import { Badge, ErrorBox, PageTitle, Progress, Spinner } from "../components/ui";
+import { cn, formatHours, plural, trackSummary } from "../lib/utils";
 import type { RoadmapElective, RoadmapModule } from "../lib/types";
 import { RoadmapPersonaliser } from "../components/RoadmapPersonaliser";
 import { TrackIcon } from "../components/TrackIcon";
+import { EnrolButton } from "../components/ElectiveEnrol";
 
 export default function RoadmapPage() {
   const { user } = useAuth();
@@ -21,7 +22,7 @@ export default function RoadmapPage() {
         title="Your roadmap"
         subtitle={
           user
-            ? `${formatHours(r.remaining_hours)} remaining at ${user.weekly_hours} h/week ≈ ${Math.ceil(r.weeks_at_current_pace)} weeks. Mark modules you already know as confident; star the ones you need first.`
+            ? `${formatHours(r.remaining_hours)} remaining at ${user.weekly_hours} h/week ≈ ${plural(Math.ceil(r.weeks_at_current_pace), "week")}. Mark modules you already know as confident; star the ones you need first.`
             : "The full path, foundations to senior craft. Sign in to personalise it and track progress."
         }
       />
@@ -89,15 +90,11 @@ export function ElectiveRow({ e, canEnrol, busy, onEnrol }: { e: RoadmapElective
             {e.enrolled && <Badge className="text-accent">Enrolled</Badge>}
           </div>
           <p className="text-xs text-muted">
-            {e.modules.length} modules · {e.lesson_count} lessons · {formatHours(e.estimated_hours)}
+            {trackSummary(e.modules.length, e.lesson_count, e.estimated_hours)}
           </p>
           <p className="mt-1 text-sm text-muted">{e.description}</p>
         </div>
-        {canEnrol && (
-          <Button variant={e.enrolled ? "ghost" : "secondary"} className="shrink-0 px-2.5 py-1 text-xs" disabled={busy} onClick={() => onEnrol(!e.enrolled)}>
-            {e.enrolled ? "Leave" : "Enrol"}
-          </Button>
-        )}
+        {canEnrol && <EnrolButton enrolled={e.enrolled} busy={busy} onEnrol={onEnrol} />}
       </div>
       {(e.enrolled || e.completed > 0) && <Progress value={e.completed} max={e.lesson_count} className="mt-3" />}
       {e.next_lesson && (
@@ -122,7 +119,7 @@ function ModuleRow({ m, canEdit, onPref }: { m: RoadmapModule; canEdit: boolean;
             {m.title}
           </Link>
           <p className="text-xs text-muted">
-            {m.track_title} · {m.lesson_count} lessons · {formatHours(m.estimated_hours)}
+            {m.track_title} · {plural(m.lesson_count, "lesson")} · {formatHours(m.estimated_hours)}
           </p>
           <p className="mt-1 text-sm text-muted">{m.description}</p>
           {m.locked_by.length > 0 && !skipped && (

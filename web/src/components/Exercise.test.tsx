@@ -154,7 +154,8 @@ describe("Rust exercise (server-run)", () => {
     let reply!: (g: GradedSubmission) => void;
     mocks.post.mockReturnValue(new Promise((r) => (reply = r)));
     renderExercise(rustSpec());
-    expect(screen.getByText(/2 tests · 3s limit per test · runs on the server/)).toBeTruthy();
+    // Tests and checks are counted apart, as the results will report them.
+    expect(screen.getByText("2 tests · 1 check · 3s limit per test · runs on the server")).toBeTruthy();
     fireEvent.click(screen.getByTestId("run-tests"));
     expect((await screen.findByTestId("server-running")).textContent).toContain("Compiling and running on the server");
     await act(async () => reply(graded()));
@@ -163,8 +164,10 @@ describe("Rust exercise (server-run)", () => {
     expect(mocks.post).toHaveBeenCalledWith("/submissions", { target_kind: "exercise", target_slug: "lesson#add", language: "rust", code: RUST_STARTER });
     expect(mocks.runTests).not.toHaveBeenCalled();
     expect(mocks.warmRunner).not.toHaveBeenCalled();
-    expect(results.textContent).toContain("3 / 3 passed");
-    expect(within(results).getByTestId("server-verdict").textContent).toMatch(/Solved/);
+    expect(within(results).getByTestId("program-verdict").textContent).toBe("Solved");
+    expect(within(results).getByTestId("program-counts").textContent).toBe("Tests 2 / 2 · Checks 1 / 1");
+    expect(within(results).getByTestId("server-verdict").textContent).toBe("Saved to your progress.");
+    expect(results.textContent).not.toContain("3 / 3");
     const rows = within(results).getAllByTestId("test-row");
     expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining("adds_small_numbers"), expect.stringContaining("adds_negatives")]);
     const check = within(results).getByTestId("check-row");
@@ -190,7 +193,10 @@ describe("Rust exercise (server-run)", () => {
     );
     renderExercise(rustSpec());
     const results = await run();
-    expect(results.textContent).toContain("0 / 3 passed");
+    // Said first, instead of a count of tests that never ran.
+    expect(within(results).getByTestId("program-verdict").textContent).toBe("Does not compile");
+    expect(within(results).getByTestId("program-counts").textContent).toBe("Tests not run");
+    expect(results.textContent).not.toMatch(/\d+ \/ \d+/);
     expect(within(results).getByTestId("server-verdict").textContent).toBe("Attempt saved.");
     const diags = within(results).getByTestId("diagnostics");
     const items = within(diags).getAllByTestId("diagnostic");
@@ -228,6 +234,8 @@ describe("Rust exercise (server-run)", () => {
     );
     renderExercise(rustSpec());
     const results = await run();
+    expect(within(results).getByTestId("program-verdict").textContent).toBe("Not solved: 1 test fails");
+    expect(within(results).getByTestId("program-counts").textContent).toBe("Tests 1 / 2 · Checks 1 / 1");
     const [failing, passing] = within(results).getAllByTestId("test-row");
     expect(failing!.textContent).not.toContain("assertion");
     const toggle = within(failing!).getByRole("button");
@@ -251,7 +259,9 @@ describe("Rust exercise (server-run)", () => {
     );
     renderExercise(rustSpec());
     const results = await run();
-    expect(results.textContent).toContain("2 / 3 passed");
+    // The common "make it idiomatic" case: the tests are green, a check is not.
+    expect(within(results).getByTestId("program-verdict").textContent).toBe("Not solved: every test passes, but a check fails");
+    expect(within(results).getByTestId("program-counts").textContent).toBe("Tests 2 / 2 · Checks 0 / 1");
     expect(within(results).getAllByTestId("test-row")).toHaveLength(2);
     const check = within(results).getByTestId("check-row");
     expect(check.textContent).toContain("Compiler and linter warnings");
@@ -279,7 +289,9 @@ describe("Rust exercise (server-run)", () => {
     const rules = screen.getByTestId("exercise-rules");
     expect(within(rules).getByTestId("forbid-rules").textContent).toContain("Solve this without cloning: borrow instead.");
     expect(rules.textContent).toContain("clippy::unwrap_used");
+    expect(screen.getByText("2 tests · 2 checks · 3s limit per test · runs on the server")).toBeTruthy();
     const results = await run();
+    expect(within(results).getByTestId("program-counts").textContent).toBe("Tests 2 / 2 · Checks 1 / 2");
     const checks = within(results).getAllByTestId("check-row");
     expect(checks.map((c) => c.getAttribute("data-check"))).toEqual(["lint", "forbid"]);
     expect(checks[1]!.textContent).toContain("Rules for this exercise");
@@ -405,8 +417,56 @@ describe("Python exercise (browser runner)", () => {
     expect(screen.getByText("1 tests · 2s limit")).toBeTruthy();
     const results = await run();
     expect(mocks.runTests).toHaveBeenCalledWith("python", "def add(a, b):\n    return a + b\n", "add", [{ args: [1, 2], expected: 3 }], 2000);
+    // The function form's header is unchanged: one count, tests only.
     expect(results.textContent).toContain("1 / 1 passed");
+    expect(within(results).queryByTestId("program-verdict")).toBeNull();
+    expect(within(results).queryByTestId("program-counts")).toBeNull();
     await waitFor(() => expect(within(results).getByTestId("server-verdict").textContent).toMatch(/Solved: the server's check passed all 1 tests/));
     expect(mocks.post).toHaveBeenCalledWith("/submissions", expect.objectContaining({ language: "python", target_slug: "lesson#add" }));
+  });
+});
+
+describe("exercise prompt", () => {
+  const PROMPT = "First paragraph with `code`.\n\nSecond paragraph.\n\n- a point\n- another\n\n```rust\nlet x = 1;\n```\n\nLast paragraph.";
+
+  /** Inside a lesson, the exercise sits in the lesson's prose. */
+  function renderInLesson(spec: ExerciseSpec) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/lessons/lesson"]}>
+          <div className="prose-ascend prose max-w-none">
+            <ExerciseBlock source={JSON.stringify(spec)} lessonSlug="lesson" />
+          </div>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  // Typography styles an element's descendants only outside any `not-prose`
+  // ancestor, and trims the first and last child's margins only for direct
+  // children: so the prompt's blocks must be direct children of a prose
+  // element that is not inside `not-prose`. (jsdom does no CSS, so this
+  // checks the structure the stylesheet relies on.)
+  function expectTypeset(exercise: HTMLElement) {
+    const prompt = exercise.querySelector<HTMLElement>(".prose-sm")!;
+    expect(prompt).toBeTruthy();
+    expect(prompt.closest(".not-prose")).toBeNull();
+    expect(prompt.classList.contains("prose")).toBe(true);
+    expect([...prompt.children].map((c) => c.tagName)).toEqual(["P", "P", "UL", "PRE", "P"]);
+    expect(prompt.querySelector("p code")!.textContent).toBe("code");
+    // The title and the runner stay out of the lesson's prose styles.
+    expect(exercise.querySelector("h3")!.classList.contains("not-prose")).toBe(true);
+    expect(within(exercise).getByTestId("run-tests").closest(".not-prose")).toBeTruthy();
+  }
+
+  it("typesets a Rust prompt's paragraphs, list and code as prose", () => {
+    renderInLesson(rustSpec({ prompt: PROMPT }));
+    expectTypeset(screen.getByTestId("exercise"));
+  });
+
+  it("typesets a Python prompt the same way", () => {
+    renderInLesson({ id: "add", title: "Add", prompt: PROMPT, languages: ["python"], entry: "add", starter: { python: "def add(a, b):\n    pass\n" }, tests: [{ args: [1, 2], expected: 3 }], hints: [], time_limit_ms: 2000 });
+    expectTypeset(screen.getByTestId("exercise"));
   });
 });

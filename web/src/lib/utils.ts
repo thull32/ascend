@@ -7,6 +7,16 @@ export function formatHours(h: number): string {
   return `${Math.round(h * 10) / 10} h`;
 }
 
+/** "1 lesson", "3 lessons"; pass `many` when adding an "s" is wrong. */
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** A track's size: "1 module · 3 lessons · 2 h". */
+export function trackSummary(modules: number, lessons: number, hours: number): string {
+  return `${plural(modules, "module")} · ${plural(lessons, "lesson")} · ${formatHours(hours)}`;
+}
+
 export function difficultyColor(d: string): string {
   switch (d) {
     case "intro":

@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { useCurriculum, useProgress } from "../lib/queries";
 import { PageTitle, Progress, Spinner } from "../components/ui";
-import { formatHours } from "../lib/utils";
+import { plural, trackSummary } from "../lib/utils";
 import { TrackIcon } from "../components/TrackIcon";
 import type { ProgressSummary, TrackOverview } from "../lib/types";
 
@@ -25,7 +25,7 @@ export default function Learn() {
   const coreLessons = core.reduce((n, t) => n + t.lesson_count, 0);
   return (
     <div>
-      <PageTitle title="Curriculum" subtitle={`${coreLessons} lessons across ${core.length} tracks. Everything a senior engineer at a top-tier company is expected to know, in the order it should be learned.`} />
+      <PageTitle title="Curriculum" subtitle={`${plural(coreLessons, "lesson")} across ${plural(core.length, "track")}.Everything a senior engineer at a top-tier company is expected to know, in the order it should be learned.`} />
       {[...phases.entries()].map(([phase, tracks]) => (
         <section key={phase} className="mb-8">
           <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Phase {phase}</h2>
@@ -58,7 +58,7 @@ function TrackGrid({ tracks, progress }: { tracks: TrackOverview[]; progress: Pr
             </div>
             <p className="mt-2 flex-1 text-sm text-muted">{t.description}</p>
             <p className="mt-3 text-xs text-muted">
-              {t.modules.length} modules · {t.lesson_count} lessons · {formatHours(t.estimated_hours)}
+              {trackSummary(t.modules.length, t.lesson_count, t.estimated_hours)}
             </p>
             {tp && <Progress value={tp.completed} max={t.lesson_count} className="mt-2" />}
           </Link>
