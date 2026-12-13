@@ -253,7 +253,7 @@ Go 1.25 added `wg.Go(f)`, which calls `Add(1)`, starts `f` in a new goroutine an
 $ go fix -diff .
 --- /…/wg_add_done.go (old)
 +++ /…/wg_add_done.go (new)
-@@ -5,11 +5,9 @@
+@@ -6,11 +6,9 @@
  func All(fs []func()) {
  	var wg sync.WaitGroup
  	for _, f := range fs {
