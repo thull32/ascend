@@ -42,13 +42,19 @@ Every lesson follows the same arc. The section titles are yours; the order is no
    area, each with the fix. This replaces "What mid-level engineers get wrong" in these tracks.
 7. **Exercises**, **Senior signals**, **Check yourself**, as below.
 
-Length is 2,500 to 4,500 words of prose, as elsewhere.
+The general depth bar's "Interviewer follow-ups" and "What mid-level engineers get wrong" sections are
+not used in these tracks: "What a reviewer flags" and "Senior signals" carry that weight.
+
+Length is 2,500 to 4,500 words of prose, and never above 5,000. If a lesson's outline line cannot be
+covered in that without squeezing a mechanism into a sentence, cover fewer subtopics properly and say
+which one you left for a neighbour.
 
 ### What changes in the depth bar
 
 - **Complete code** means the code compiles on the pinned toolchain (Rust 1.98, edition 2024; Go 1.27),
-  or fails exactly as shown. Compile every block you write. Paste real compiler output for any error or
-  warning you show; never write one from memory. Trim long output with a line saying what was cut.
+  or fails exactly as shown. Compile every block you write (see "Code blocks" below for how a block is
+  compiled and marked). Paste real compiler output for any error or warning you show; never write one
+  from memory. Trim long output with a line saying what was cut.
 - **Quantified** applies where the lesson makes a claim about cost (a clone, an allocation, dynamic
   dispatch, a goroutine, a lock). Measure it on this machine and state the versions and the hardware, as
   the essentials lessons do. A lesson about API shape may have fewer than three numbers; it must not
@@ -100,9 +106,35 @@ Go
 - Uber's Go style guide: `https://github.com/uber-go/guide/blob/master/style.md` (one company's
   conventions; say so when you cite it)
 
+Essays and post-mortems. Some of the community's positions live in an essay by a maintainer or in an
+organisation's own incident report, not in a manual. You may name one in the prose with its author, title
+and year, and link it, when you have opened it and it is the primary source for the claim (the author
+arguing the position, the organisation describing its own outage). At most three per lesson; never a
+secondary summary, a forum thread or a video.
+
 Books (name them, no link): *Programming Rust* (Blandy, Orendorff, Tindall), *Rust for Rustaceans*
 (Gjengset), *The Go Programming Language* (Donovan, Kernighan), *100 Go Mistakes and How to Avoid Them*
 (Harsanyi), *Concurrency in Go* (Cox-Buday).
+
+## Code blocks
+
+Every `rust` and `go` block in a lesson is compiled in CI (`scripts/check_code_blocks.py`), so that
+"compiles on the pinned toolchain" stays true after the lesson is written. Words after the language in
+the fence's info string say how:
+
+- ```` ```rust ```` and ```` ```go ```` — the block must compile, on its own, with the blessed
+  dependencies available. A Rust block is one crate (edition 2024): a library, or a program if it has
+  `fn main`. A Go block is one file and starts with its `package` clause. Write blocks as complete
+  files, with their `use` lines or imports: the reader can paste them, and nothing is implied.
+- ```` ```rust fails ```` and ```` ```go fails ```` — the block must *not* compile. Follow it with the
+  compiler's real output in a `text` block.
+- ```` ```rust fragment ```` and ```` ```go fragment ```` — a few lines lifted out of a program that
+  appears elsewhere in the lesson, not compiled. Keep these rare; a lesson that is mostly fragments has
+  not been compiled.
+
+Warnings do not fail a block (teaching code often has an unused variable), but do not show code a
+linter would flag unless that is the point being made. Output goes in a `text` block directly after
+the program that printed it.
 
 ## Exercises: real compilers, real tests
 
@@ -171,7 +203,24 @@ Fields that differ from the Python and JavaScript form:
   code has the right shape. Title it `"Make it idiomatic: …"`. Say in the prompt which shape you are
   asking for, in words a reviewer would use, without giving the code.
 
-Two exercises per lesson, one of each kind where the topic allows; one to three is acceptable.
+Two exercises per lesson, one of each kind where the topic allows; one to three is acceptable. A
+lesson whose subject cannot be exercised inside the sandbox at all (build tooling, profiling, shipping
+binaries) may have none: give it a `## Try it locally` section instead, with the exact commands and what
+the reader should see.
+
+Designing the gate for "Make it idiomatic":
+
+- The default lints rarely encode an idiom on their own. Add the lints that do, by name, in `lints`.
+  For Rust these are usually in clippy's `pedantic` or `restriction` groups (`unwrap_used`,
+  `manual_let_else`, `needless_pass_by_value`, `redundant_clone`, `map_err_ignore`,
+  `clone_on_ref_ptr`); for Go, staticcheck checks that are off by default (the `ST1xxx` style checks).
+  Confirm each lint fires on the starter and is quiet on the solution.
+- Then try to beat your own gate with the laziest edit that would satisfy it (replace every `unwrap`
+  with `expect("checked above")`, wrap the loop in a helper). If that passes, the gate is not the
+  idiom: add a `forbid` rule for the shape that must go, or a test that only the idiomatic version
+  satisfies.
+- Everything the gate checks is stated in the prompt, in a reviewer's words ("no `contains_key` check
+  followed by a lookup"). A learner must never fail a rule they could not have known about.
 
 ### Rules
 
