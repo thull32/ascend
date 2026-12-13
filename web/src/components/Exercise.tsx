@@ -19,7 +19,7 @@ import type { RunResponse, TestResult } from "../runner/protocol";
 import { CodeEditor, markerRange, type EditorLanguage, type EditorMarker } from "./CodeEditor";
 import { Button, ErrorBox } from "./ui";
 import { useCoachDock } from "./CoachDock";
-import { Markdown } from "./Markdown";
+import { Markdown, MarkdownText } from "./Markdown";
 import { PastAttempts, pastAttemptsKey } from "./PastAttempts";
 import { ProgramResults, runErrorMessage } from "./ProgramResults";
 
@@ -41,7 +41,9 @@ export default function ExerciseBlock({ source, lessonSlug }: Props) {
   // the runner opt out of the lesson's prose styles.
   return (
     <section className="my-8" data-testid="exercise">
-      <h3 className="not-prose mb-1 text-lg font-semibold">Exercise: {spec.title}</h3>
+      <h3 className="not-prose mb-1 text-lg font-semibold">
+        Exercise: <MarkdownText inline source={spec.title} />
+      </h3>
       <Markdown source={spec.prompt} className="prose-ascend prose prose-sm mb-3 max-w-none text-muted" />
       <div className="not-prose">
         <CodeRunner
@@ -517,9 +519,9 @@ export function CodeRunner(props: CodeRunnerProps) {
       {hintsShown > 0 && (
         <ol className="space-y-1 border-t border-line px-4 py-3 text-sm">
           {props.hints.slice(0, hintsShown).map((h, i) => (
-            <li key={i} className="flex gap-2">
+            <li key={i} className="flex gap-2" data-testid="hint">
               <span className="text-muted">{i + 1}.</span>
-              <span>{h}</span>
+              <MarkdownText inline links source={h} className="min-w-0 flex-1" />
             </li>
           ))}
         </ol>
@@ -551,7 +553,9 @@ function ProgramRules({ language, lints, forbid }: { language: "rust" | "go"; li
           <span className="font-medium text-fg">Rules for this exercise:</span>
           <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-fg">
             {forbid.map((r) => (
-              <li key={r.pattern}>{r.message}</li>
+              <li key={r.pattern}>
+                <MarkdownText inline links source={r.message} />
+              </li>
             ))}
           </ul>
         </div>

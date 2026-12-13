@@ -8,6 +8,7 @@ import { ApiError } from "../lib/api";
 import { PROGRAM_FILES, type ServerLanguage } from "../lib/languages";
 import type { Diagnostic, GradedSubmission, GradedTest, SubmissionCheck } from "../lib/types";
 import { cn, plural } from "../lib/utils";
+import { MarkdownText } from "./Markdown";
 
 const CHECK_LABEL: Record<string, string> = {
   lint: "Compiler and linter warnings",
@@ -123,7 +124,12 @@ function CheckRow({ c }: { c: SubmissionCheck }) {
         {c.passed ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" /> : <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />}
         <span className="font-medium">{CHECK_LABEL[c.id] ?? c.id}</span>
       </div>
-      {c.message && <p className={cn("mt-1 whitespace-pre-wrap pl-5.5", c.passed ? "text-muted" : "text-fg")}>{c.message}</p>}
+      {c.message && (
+        <p className={cn("mt-1 whitespace-pre-wrap pl-5.5", c.passed ? "text-muted" : "text-fg")}>
+          {/* A broken rule's message is the author's (`Line 4: no \`.clone()\``); the server's own are plain prose. */}
+          {c.id === "forbid" ? <MarkdownText inline links source={c.message} /> : c.message}
+        </p>
+      )}
     </li>
   );
 }

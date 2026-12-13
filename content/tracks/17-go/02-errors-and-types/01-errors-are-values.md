@@ -825,7 +825,7 @@ forbid:
   - pattern: '[!=]=\s*ErrNotFound\b|\bErrNotFound\s*[!=]=|\bcase\s+ErrNotFound\b'
     message: "== and switch compare only the outermost error, so they stop matching once anything wraps ErrNotFound. Use errors.Is."
   - pattern: '\.\(\s*\*ConflictError\s*\)|\.\(type\)'
-    message: "A type assertion sees only the outermost error. Use errors.AsType[*ConflictError](err) (Go 1.26) or errors.As."
+    message: "A type assertion sees only the outermost error. Use `errors.AsType[*ConflictError](err)` (Go 1.26) or `errors.As`."
   - pattern: '(?m)\breturn\s+(?:Doc\{\},\s*)?err\s*$'
     message: "Return the error with context: what was being done and to which document, wrapped with %w so callers can still inspect it."
   - pattern: '\belse\b'
