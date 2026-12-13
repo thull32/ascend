@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use tokio::sync::Semaphore;
 
+use crate::caches::{CacheTrim, SharedCaches};
 use crate::diagnostics::{cap, general};
 use crate::process::Limits;
 use crate::workspace::Workspace;
@@ -17,6 +18,7 @@ struct Inner {
     workspace: Workspace,
     slots: Arc<Semaphore>,
     options: Options,
+    caches: SharedCaches,
 }
 
 /// Builds exercises. Cheap to clone; clones share the slots.
@@ -100,7 +102,8 @@ impl Builder {
             tracing::warn!(error = %e, "could not mark the process non-dumpable");
         }
         let slots = Arc::new(Semaphore::new(options.slots.max(1)));
-        Ok(Self { inner: Arc::new(Inner { workspace, slots, options }) })
+        let caches = SharedCaches::load(vec![workspace.go.cache.clone(), workspace.go.staticcheck_cache.clone()]);
+        Ok(Self { inner: Arc::new(Inner { workspace, slots, options, caches }) })
     }
 
     /// Builds once a slot is free. Refuses with [`BuildError::Busy`] if none
@@ -119,14 +122,39 @@ impl Builder {
             .map_err(|_| BuildError::Busy)?
             // Closed: the service is draining (see `close`).
             .map_err(|_| BuildError::Busy)?;
-        let inner = self.inner.clone();
+        let builder = self.clone();
         tokio::spawn(async move {
-            let output = run_job(&inner, &req).await;
+            let output = run_job(&builder.inner, &req).await;
             drop(permit);
+            if req.language == Language::Go && builder.inner.caches.build_done() {
+                tokio::spawn(async move { builder.trim_caches().await });
+            }
             output
         })
         .await
         .map_err(|e| BuildError::Internal(format!("build task failed: {e}")))?
+    }
+
+    /// Removes what Go builds added to the shared Go caches since load,
+    /// once no build runs (it waits for running ones and holds new ones
+    /// back meanwhile, a few milliseconds). Runs by itself every 32 Go
+    /// builds. `None` once the builder is closed.
+    pub async fn trim_caches(&self) -> Option<CacheTrim> {
+        let total = u32::try_from(self.inner.options.slots.max(1)).unwrap_or(u32::MAX);
+        let all = self.inner.slots.clone().acquire_many_owned(total).await.ok()?;
+        let builder = self.clone();
+        let started = Instant::now();
+        let trimmed = tokio::task::spawn_blocking(move || builder.inner.caches.trim()).await.ok();
+        drop(all);
+        if let Some(t) = trimmed {
+            tracing::info!(
+                entries = t.entries,
+                bytes = t.bytes,
+                ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "trimmed the Go caches"
+            );
+        }
+        trimmed
     }
 
     /// Stops taking builds: builds waiting for a slot, and any asked for
@@ -205,7 +233,10 @@ async fn run_job(inner: &Inner, req: &BuildRequest) -> Result<BuildOutput, Build
     let deadline = tokio::time::Instant::now() + timeout;
     let built = match req.language {
         Language::Rust => rust::build(&inner.workspace, &job, req, deadline).await?,
-        Language::Go => go::build(&inner.workspace, &job, req, deadline).await?,
+        Language::Go => {
+            inner.caches.keep_own_trim_off();
+            go::build(&inner.workspace, &job, req, deadline).await?
+        }
     };
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     drop(job);

@@ -34,6 +34,7 @@
 //! The library has no HTTP types unless feature `server` is on, which adds
 //! [`service`] and the `ascend-builder` binary that serves it.
 mod builder;
+mod caches;
 mod diagnostics;
 mod go;
 mod process;
@@ -48,6 +49,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use builder::Builder;
+pub use caches::CacheTrim;
 
 /// The learner's file and the test file each at most this many bytes.
 pub const MAX_FILE_BYTES: usize = 64 << 10;
