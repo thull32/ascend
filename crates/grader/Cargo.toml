@@ -4,13 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Server-side grading: learner Python and JavaScript run in a WebAssembly sandbox."
+description = "Server-side grading: learner Python and JavaScript, and compiled Rust and Go test binaries, run in a WebAssembly sandbox."
 
 [dependencies]
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+base64 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
