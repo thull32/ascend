@@ -57,8 +57,8 @@ Every job is returned as one JSON object with exactly these 14 members, always p
 | `id` | string | A UUID, lowercase, hyphenated (`0190f5c2-…`). The server chooses it. |
 | `queue` | string | The queue's name. |
 | `state` | string | `queued`, `running`, `succeeded`, `dead` or `cancelled`. |
-| `payload` | object | The JSON object given at enqueue, returned as given (key order and whitespace may change). |
-| `result` | any JSON or `null` | What `complete` reported. `null` unless `state` is `succeeded` (and `null` if `complete` sent none). |
+| `payload` | object | The JSON object given at enqueue, returned with the same value (see [JSON values](#json-values)). |
+| `result` | any JSON or `null` | What `complete` reported, likewise. `null` unless `state` is `succeeded` (and `null` if `complete` sent none). |
 | `last_error` | string or `null` | The error of the most recent failed attempt, `null` if no attempt has failed. It is kept when the job is later retried or succeeds. |
 | `attempt` | integer | How many times the job has been handed to a worker. `0` until the first claim. |
 | `max_attempts` | integer | 1 to 20. |
@@ -78,6 +78,18 @@ single operation come from **one reading of the clock**, so these hold exactly, 
 - after a claim or heartbeat: `lease_expires_at == updated_at + lease_seconds`;
 - after a fail that retries: `run_at == updated_at + backoff(attempt)`.
 
+A time the server **accepts** (`run_at`) is RFC 3339 with an upper-case `T` and either `Z` or a numeric
+offset (`+02:00`); it must be accepted with any number of fractional digits, and is truncated to the
+microsecond. Whether a lower-case `t` or `z`, or a leap second (`23:59:60Z`), is accepted is left open:
+the suite tests neither, so use your language's standard parser as it is.
+
+**JSON values.** `payload` and `result` are stored as JSON and come back with the **same value**, not
+the same bytes: key order and whitespace may change, and so may the spelling of a number (`1e2` may come
+back as `100`), but not its value. Numbers are not rounded to 64-bit floats: a 30-digit integer or a
+decimal with 25 significant digits comes back exactly. (Postgres's `jsonb` keeps numbers exactly; a
+store that decodes JSON into native numbers must use arbitrary precision.) A string containing the
+character `\u0000` may be refused with 400 (`jsonb` cannot store it).
+
 ## Requests and errors
 
 ### Bodies
@@ -90,7 +102,10 @@ Request and response bodies are JSON. A request body:
 - must be at most **64 KiB** (65,536 bytes). Larger: **413** `payload_too_large`. A body of exactly
   65,536 bytes is accepted.
 - must be a single JSON object with no trailing data. Members not listed for the endpoint are an error
-  (no silent ignoring), as are members of the wrong JSON type. A member that this document calls
+  (no silent ignoring; names are case-sensitive, so `"Payload"` is not `payload`), as are members of the
+  wrong JSON type, and a member of the request object named twice (`{"payload": {}, "payload": {}}`):
+  which of the two counts would depend on the parser. (Duplicate names inside `payload` or `result` are
+  left open; the suite does not send them.) A member that this document calls
   optional may be absent or `null`, which mean the same thing. A required member that is absent or `null`
   is an error. Integers must be JSON integers (`5`, not `5.0` or `"5"`). All of these: **400**
   `invalid_request`.

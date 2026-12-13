@@ -6,6 +6,8 @@ Postgres.
 """
 
 import datetime as dt
+import decimal
+import json
 import time
 import unittest
 import uuid
@@ -51,6 +53,24 @@ class EnqueueTest(JobqCase):
         job = self.new_job(unique(), {"x": "y"})
         self.assertEqual(self.ok(self.client.job(job["id"])), job)
 
+    def test_json_values_come_back_exactly(self):
+        # Compared as values: spelling may change, but numbers must not be rounded to doubles.
+        exact = b'{"big": 123456789012345678901234567890, "precise": 3.1415926535897932384626433, ' \
+                b'"neg": -0.000000000000000000001, "nested": [{"s": "caf\\u00e9 \\ud83d\\ude00"}, true, null]}'
+        want = json.loads(exact, parse_float=decimal.Decimal)
+        queue = unique()
+        resp = self.client.post(f"/v1/queues/{queue}/jobs", raw=b'{"payload": ' + exact + b"}")
+        self.assertStatus(resp, 201)
+        self.assertEqual(json.loads(resp.body, parse_float=decimal.Decimal)["payload"], want,
+                         "payload comes back with the same value: no number is rounded")
+        got = json.loads(self.client.job(resp.json()["id"]).body, parse_float=decimal.Decimal)
+        self.assertEqual(got["payload"], want, "GET returns the payload with the same value")
+        job = self.claim_one(queue)
+        done = self.client.post(f"/v1/jobs/{job['id']}/complete", raw=b'{"worker": "w1", "result": ' + exact + b"}")
+        self.assertStatus(done, 200)
+        self.assertEqual(json.loads(done.body, parse_float=decimal.Decimal)["result"], want,
+                         "result comes back with the same value: no number is rounded")
+
     def test_get_unknown_or_malformed_id_is_404(self):
         for job_id in (str(uuid.uuid4()), "not-a-uuid", "123"):
             self.assertError(self.client.job(job_id), 404, "not_found", f"GET /v1/jobs/{job_id}")
@@ -82,6 +102,8 @@ class ValidationTest(JobqCase):
             "run_at without an offset": b'{"payload": {}, "run_at": "2030-01-01T00:00:00"}',
             "run_at a number": b'{"payload": {}, "run_at": 1700000000}',
             "unknown member": b'{"payload": {}, "colour": "red"}',
+            "member named twice": b'{"payload": {}, "payload": {"a": 1}}',
+            "member in another case": b'{"Payload": {}}',
             "malformed JSON": b'{"payload": {}',
             "trailing data": b'{"payload": {}} {"payload": {}}',
             "trailing brace": b'{"payload": {}}}',

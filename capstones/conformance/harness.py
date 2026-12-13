@@ -406,6 +406,7 @@ class PgProxy:
         self._flowing.set()
         self._socks = set()
         self._held_bytes = 0
+        self._last_traffic = time.monotonic()
         self._stopped = False
         self._listener = None
         self._listen()
@@ -416,7 +417,8 @@ class PgProxy:
         ln.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         ln.bind(("127.0.0.1", self.port))
         ln.listen(64)
-        self._listener = ln
+        with self._lock:
+            self._listener = ln
         threading.Thread(target=self._accept, args=(ln,), daemon=True).start()
 
     def _accept(self, ln):
@@ -432,11 +434,14 @@ class PgProxy:
                 client.close()
                 continue
             with self._lock:
-                if self._stopped:
+                # down() may have run while this connection was being set up:
+                # it must not get through.
+                if self._stopped or self._listener is not ln:
                     client.close()
                     upstream.close()
                     return
                 self._socks.update((client, upstream))
+                self._last_traffic = time.monotonic()
             for src, dst in ((client, upstream), (upstream, client)):
                 threading.Thread(target=self._pump, args=(src, dst), daemon=True).start()
 
@@ -454,6 +459,8 @@ class PgProxy:
                     if self._stopped or dst not in self._socks:
                         break
                 dst.sendall(data)
+                with self._lock:
+                    self._last_traffic = time.monotonic()
         except OSError:
             pass
         finally:
@@ -474,6 +481,24 @@ class PgProxy:
         with self._lock:
             return self._held_bytes
 
+    def pause_when_quiet(self, period=0.25, timeout=5):
+        """Waits until nothing has crossed the proxy for `period` seconds, then pauses.
+
+        A server's driver may still be talking to the database after a response (a
+        pool can ping a connection it takes back): bytes held after this pause
+        belong to requests made after it.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                idle = time.monotonic() - self._last_traffic
+            if idle >= period:
+                break
+            if time.monotonic() > deadline:
+                raise AssertionError(f"the server's database traffic never paused for {period}s")
+            time.sleep(period / 5)
+        self.pause()
+
     def pause(self):
         """Hold every byte from now on, in both directions: the database seems to hang."""
         with self._lock:
@@ -485,10 +510,21 @@ class PgProxy:
         self._flowing.set()
 
     def down(self):
-        """Close every connection and refuse new ones: the database seems to be gone."""
-        self._listener.close()
+        """Close every connection and refuse new ones: the database seems to be gone.
+
+        When down() returns, no connection, open or new, reaches the database.
+        """
         with self._lock:
+            ln, self._listener = self._listener, None
             socks = list(self._socks)
+        if ln is not None:
+            try:
+                # On Linux, close() alone does not wake a thread blocked in
+                # accept(), which would accept one more connection.
+                ln.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            ln.close()
         for s in socks:
             self._drop(s)
         self._flowing.set()

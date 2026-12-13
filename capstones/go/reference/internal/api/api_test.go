@@ -83,6 +83,8 @@ func TestRequestErrors(t *testing.T) {
 		{name: "bad queue", method: "GET", path: "/v1/queues/Q/stats", wantStatus: 400, wantCode: "invalid_request"},
 		{name: "not JSON", method: "POST", path: "/v1/queues/q/jobs", body: `{"payload":`, wantStatus: 400, wantCode: "invalid_request"},
 		{name: "unknown member", method: "POST", path: "/v1/queues/q/jobs", body: `{"payload":{},"x":1}`, wantStatus: 400, wantCode: "invalid_request"},
+		{name: "duplicate member", method: "POST", path: "/v1/queues/q/jobs", body: `{"payload":{},"payload":{}}`, wantStatus: 400, wantCode: "invalid_request"},
+		{name: "member in another case", method: "POST", path: "/v1/queues/q/jobs", body: `{"Payload":{}}`, wantStatus: 400, wantCode: "invalid_request"},
 		{name: "trailing data", method: "POST", path: "/v1/queues/q/jobs", body: `{"payload":{}} 1`, wantStatus: 400, wantCode: "invalid_request"},
 		{name: "null body", method: "POST", path: "/v1/queues/q/jobs", body: `null`, wantStatus: 400, wantCode: "invalid_request"},
 		{name: "fraction", method: "POST", path: "/v1/queues/q/jobs", body: `{"payload":{},"priority":1.5}`, wantStatus: 400, wantCode: "invalid_request"},

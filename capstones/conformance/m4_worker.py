@@ -202,7 +202,7 @@ class ServerShutdownTest(JobqCase):
         proc, client = start_server(self, database_url=proxy.database_url,
                                     JOBQ_DB_TIMEOUT_MS=15000, JOBQ_SHUTDOWN_TIMEOUT_MS=15000)
         job = self.ok(client.enqueue(unique()), 201)
-        proxy.pause()
+        proxy.pause_when_quiet()
         pending = background(lambda: client.job(job["id"]))
         self.wait_until(proxy.held_bytes, 5, "the GET never reached the database")
         proc.signal(signal.SIGTERM)
@@ -218,7 +218,7 @@ class ServerShutdownTest(JobqCase):
         proc, client = start_server(self, database_url=proxy.database_url,
                                     JOBQ_DB_TIMEOUT_MS=15000, JOBQ_SHUTDOWN_TIMEOUT_MS=300)
         job = self.ok(client.enqueue(unique()), 201)
-        proxy.pause()
+        proxy.pause_when_quiet()
         pending = background(lambda: client.job(job["id"]))
         self.wait_until(proxy.held_bytes, 5, "the GET never reached the database")
         start = time.monotonic()

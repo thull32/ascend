@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -38,8 +39,12 @@ var (
 )
 
 // readJSON decodes the request's body into dst, which must be a pointer to a
-// struct, and returns the body. Unknown members, trailing data and anything
-// but a JSON object are errors.
+// struct, and returns the body. Unknown or duplicate members, trailing data
+// and anything but a JSON object are errors.
+//
+// It decodes with encoding/json/v2, whose defaults are the strict ones the
+// API wants: member names match case-sensitively, and a name given twice is
+// an error rather than last-one-wins.
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) ([]byte, error) {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		return nil, errUnsupportedType
@@ -56,13 +61,8 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) ([]byte, error) {
 	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
 		return nil, badBody("must be a JSON object")
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	if err := jsonv2.Unmarshal(body, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, badBody("%s", strings.TrimPrefix(err.Error(), "json: "))
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, badBody("has data after the JSON object")
 	}
 	return body, nil
 }

@@ -167,7 +167,7 @@ class DatabaseTimeoutTest(JobqCase):
         proxy = PgProxy(self)
         _, client = start_server(self, database_url=proxy.database_url, JOBQ_DB_TIMEOUT_MS=500)
         job = self.ok(client.enqueue(unique()), 201)
-        proxy.pause()
+        proxy.pause_when_quiet()
         for name, call in (("GET a job", lambda: client.job(job["id"])),
                            ("enqueue", lambda: client.enqueue(unique())),
                            ("claim", lambda: client.claim(unique(), "w"))):
@@ -193,7 +193,7 @@ class DatabaseTimeoutTest(JobqCase):
         proxy = PgProxy(self)
         _, client = start_server(self, database_url=proxy.database_url, JOBQ_DB_TIMEOUT_MS=5000)
         job = self.ok(client.enqueue(unique()), 201)
-        proxy.pause()
+        proxy.pause_when_quiet()
         pending = background(lambda: client.job(job["id"]))
         self.wait_until(proxy.held_bytes, 5, "the GET never reached the database")
         time.sleep(0.3)
