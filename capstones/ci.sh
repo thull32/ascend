@@ -112,6 +112,8 @@ check_go() {
 	step "go: reference tests (race)" bash -c "cd '$ref' && JOBQ_TEST_DATABASE_URL='$db' go test -race -count=1 ./..."
 	step "go: reference build" bash -c "cd '$ref' && go build -o bin/ ./cmd/..." || return
 	conformance go "$ref/bin/jobq" "$ref/bin/jobq-worker" "$db"
+	step "go: starter gofmt and staticcheck" \
+		bash -c "cd '$starter' && test -z \"\$(gofmt -l .)\" && go tool staticcheck ./..."
 	step "go: starter builds" bash -c "cd '$starter' && go build ./... && go vet ./..."
 	step "go: starter milestone-1 tests fail" expect_failure bash -c "cd '$starter' && go test ./internal/job/"
 }
