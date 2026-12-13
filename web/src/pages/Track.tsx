@@ -2,7 +2,8 @@ import { Link, useParams } from "react-router";
 import { useProgress, useTrack } from "../lib/queries";
 import { Crumbs, PageTitle, Progress, Spinner } from "../components/ui";
 import { Markdown } from "../components/Markdown";
-import { formatHours } from "../lib/utils";
+import { formatHours, plural, trackSummary } from "../lib/utils";
+import { TrackEnrolment } from "../components/ElectiveEnrol";
 import NotFound from "./NotFound";
 
 export default function TrackPage() {
@@ -16,7 +17,8 @@ export default function TrackPage() {
   return (
     <div className="mx-auto max-w-4xl">
       <Crumbs items={[{ to: "/learn", label: "Curriculum" }, { label: t.title }]} />
-      <PageTitle title={t.title} subtitle={`${t.modules.length} modules · ${t.lesson_count} lessons · ${formatHours(t.estimated_hours)}`} />
+      <PageTitle title={t.title} subtitle={trackSummary(t.modules.length, t.lesson_count, t.estimated_hours)} />
+      {t.elective && <TrackEnrolment track={t.slug} />}
       <Markdown source={t.intro} className="prose-ascend prose max-w-none mb-8" />
       <ol className="space-y-3">
         {t.modules.map((m, i) => {
@@ -28,7 +30,7 @@ export default function TrackPage() {
                   {i + 1}. {m.title}
                 </Link>
                 <span className="text-xs text-muted">
-                  {m.lessons.length} lessons · {formatHours(m.estimated_hours)}
+                  {plural(m.lessons.length, "lesson")} · {formatHours(m.estimated_hours)}
                 </span>
               </div>
               <p className="mt-1 text-sm text-muted">{m.description}</p>

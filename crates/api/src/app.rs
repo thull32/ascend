@@ -38,6 +38,7 @@ pub fn build(state: AppState) -> Router {
         .merge(routes::curriculum::router())
         .merge(routes::problems::router(state.clone()))
         .merge(routes::progress::router())
+        .merge(routes::electives::router())
         .merge(routes::daily::router())
         .merge(routes::comments::router())
         .merge(routes::reports::router())

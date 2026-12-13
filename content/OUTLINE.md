@@ -606,6 +606,121 @@ Module `03-shipping` "Shipping and operating" (prereq: case-study-ascend/product
 2. build-and-deploy — Multi-stage Docker with cargo-chef, distroless, infrastructure as code, health-gated rollouts
 3. what-we-would-change-at-scale — The scaling roadmap, the known weaknesses, and a design review of this codebase
 
+## Electives — Languages
+
+Elective tracks (`elective: true`) stay out of the phases above: a learner enrols in one from the roadmap.
+They are for an engineer who is already fluent in one language (Python is the assumed starting point) and
+wants to write another the way its community does, not for a first language. The two essentials lessons in
+`senior-craft/languages-for-senior-engineers` are the entry point; these tracks start where they stop.
+
+Every lesson follows one spine: the habit a Python engineer brings and what it turns into when transliterated;
+the idiom and the mechanism that makes it the natural shape; what the community settled on, citing the canon
+(Rust: the Rust API Guidelines, clippy's lint documentation, the standard library's own conventions; Go:
+Effective Go, Go Code Review Comments, the Google Go style guide), and where the community still disagrees;
+when to break the rule; what a reviewer flags. Exercises compile and run for real (`languages: [rust]` or
+`[go]`, graded by the test file, the compiler's warnings and the linter): fix code that does not compile or
+has a bug, or make working but unidiomatic code idiomatic while the tests stay green. Quizzes ask the learner
+to predict (does this compile, what does it print) and to review (which line would a senior reviewer flag).
+Each track ends in a capstone built on the learner's own machine, where threads, sockets, a real database,
+the race detector and a profiler exist; the two capstones implement the same service so the idioms can be
+compared.
+
+### Track `16-rust` → slug `rust` "Rust, Idiomatically" (icon: code, elective)
+
+Module `01-ownership-in-practice` "Ownership as API design"
+1. from-python-to-ownership — What transliterated Python looks like in Rust (clone everywhere, index loops, `Rc<RefCell<_>>` by reflex) and the shift that replaces it: who owns, who borrows, who may mutate
+2. borrowing-in-signatures — `&str` vs `String`, `&[T]` vs `&Vec<T>`, `impl AsRef`/`Into`, taking ownership on purpose, `Cow`, what a signature promises its caller
+3. iterators-over-indices — Iterator chains vs index loops, `iter`/`iter_mut`/`into_iter`, laziness and `collect`, when a `for` loop reads better, the zero-cost claim measured
+4. structs-that-hold-borrows — Lifetimes on structs, owned vs borrowed data models, the self-referential trap, indices and arenas, when to own instead
+5. shared-ownership-and-interior-mutability — `Rc`/`Arc`, `Cell`/`RefCell`/`Mutex`/`RwLock`, graph-shaped data, the `Arc<Mutex<everything>>` smell
+6. the-clone-budget — When `clone` is the right answer, `Copy` vs `Clone`, cheap clones (`Arc`, `Bytes`), finding accidental copies, the clippy lints that catch them
+
+Module `02-errors-and-types` "Errors and types that carry meaning"
+1. errors-as-values — `Result` and `Option` against exceptions, `?` and `From`, what a panic is for, an `unwrap`/`expect` policy a team can hold
+2. library-errors-with-thiserror — An error enum shaped by what callers can do, `#[from]` and `source` chains, `Display` conventions, `#[non_exhaustive]`, not leaking a dependency's error type
+3. application-errors-with-anyhow — `anyhow::Result` and `.context()`, where the library/binary boundary sits, downcasting, reports and backtraces, the eyre and snafu alternatives
+4. errors-at-the-boundary — Mapping domain errors to HTTP with `IntoResponse` (this app's `AppError`), logging once, not leaking internals, retryable vs permanent
+5. make-illegal-states-unrepresentable — Enums over flags, newtypes, parse-don't-validate with `TryFrom`, typestate builders, the `Option<bool>` smell
+
+Module `03-traits-and-api-design` "Traits and API design"
+1. traits-generics-and-dyn — Static vs dynamic dispatch, what monomorphisation costs, `impl Trait` in arguments and returns, dyn compatibility, when `Box<dyn Trait>` wins
+2. the-standard-traits — `Debug`, `Display`, `Clone`, `PartialEq`/`Eq`/`Hash`, `Ord`, `Default`, `From`/`TryFrom`, `AsRef`, `FromStr`, `Iterator`; a derive policy; the orphan rule and newtypes
+3. the-api-guidelines — Naming (`as_`/`to_`/`into_`), constructors and builders, `#[must_use]`, sealed traits, generic vs concrete parameters; the Rust API Guidelines as a review checklist
+4. modules-visibility-and-semver — Module layout, `pub(crate)`, re-exports as a facade, cargo features, what counts as a breaking change
+5. closures-and-function-traits — `Fn`/`FnMut`/`FnOnce`, capture modes and `move`, returning closures, callbacks vs traits
+6. macros-and-when-not-to — `macro_rules!`, derive and attribute macros from the consumer's side, what macros cost (compile time, error messages), reaching for generics first
+
+Module `04-concurrency-and-async` "Concurrency and async"
+1. fearless-concurrency-for-real — `Send` and `Sync` as a compile-time proof, threads and scoped threads, channels vs `Arc<Mutex<_>>`, rayon for data parallelism
+2. the-async-mental-model — Futures as lazy state machines, `.await` points, executors and tokio's runtime flavours, against asyncio and goroutines
+3. tasks-cancellation-and-structured-concurrency — `spawn` and `JoinSet`, `select!`, cancellation is drop, cancel safety, timeouts, `CancellationToken`, graceful shutdown
+4. shared-state-in-async — `std::sync::Mutex` vs `tokio::sync::Mutex`, guards across `.await`, actors over channels, `watch` and `broadcast`
+5. backpressure-and-blocking — Bounded channels, semaphores, `spawn_blocking`, CPU-bound work on a runtime, streams and `buffer_unordered`
+6. async-traits-and-lifetimes — `async fn` in traits, `Send` bounds, why spawned tasks need `'static`, `Pin` in practice, boxing futures
+
+Module `05-services-in-rust` "Building services: the tokio stack"
+1. axum-and-tower — Handlers and extractors, state, routers, middleware as tower layers, error responses; this app's routes
+2. serde-in-depth — Derive attributes, enum representations, validating at the boundary, borrowed deserialisation, custom (de)serialisers
+3. databases-with-sqlx-and-seaorm — Pools, checked queries vs an ORM, transactions, migrations, N+1, testing against a real Postgres
+4. configuration-and-startup — Typed configuration, secrets, start-up order, health checks, graceful shutdown
+5. observability-with-tracing — Spans and structured fields, `#[instrument]`, OpenTelemetry, metrics, reporting errors once
+6. testing-rust-services — Unit vs integration test layout, handler tests with `oneshot`, fakes over mocks, property tests, snapshot tests
+
+Module `06-tooling-and-production` "Tooling, performance and production"
+1. cargo-workspaces-and-features — Workspace layout, feature unification, build times, lockfiles and MSRV, auditing dependencies
+2. clippy-rustfmt-and-ci — Lint levels and configuration, the warnings-are-errors policy, which pedantic lints teams adopt, doc tests, a CI recipe
+3. performance-and-profiling — Release profiles, allocation, criterion, flamegraphs, bounds checks and inlining, measuring before optimising
+4. unsafe-and-ffi — What `unsafe` permits and what it does not, soundness, safety comments, Miri, keeping unsafe behind a safe interface
+5. shipping-binaries — Static linking, container images, cross-compilation, panic strategy, binary size
+
+Capstone (on the learner's machine, starter repository and test suite): a job-queue HTTP service with axum,
+sqlx on Postgres and tracing, built in milestones.
+
+### Track `17-go` → slug `go` "Go, Idiomatically" (icon: terminal, elective)
+
+Module `01-the-go-way` "The Go way"
+1. from-python-to-go — What transliterated Python looks like in Go (class hierarchies, exceptions by `panic`, getters, clever one-liners) and the stance that replaces it: explicit, plain, formatted by `gofmt`
+2. zero-values-and-composite-types — Useful zero values, structs, slice and map mechanics (aliasing, `append` growth, nil vs empty), `make` vs literals, what a copy copies
+3. methods-and-interfaces — Value vs pointer receivers, method sets, implicit satisfaction, small interfaces defined by the consumer, "accept interfaces, return structs", the nil-interface trap
+4. composition-over-inheritance — Embedding, constructors, functional options, why Go has no getters by default
+5. packages-and-naming — Package design, naming without stutter, `internal/`, project-layout folklore, import cycles, modules
+
+Module `02-errors-and-types` "Errors and types"
+1. errors-are-values — `if err != nil` as control flow, wrapping with `%w`, `errors.Is` and `errors.As`, sentinel vs typed vs opaque errors, handling an error once, message conventions
+2. panics-defer-and-cleanup — `defer` order and cost, `recover` at a boundary, when a panic is right, `errors.Join`, closing resources
+3. generics-in-practice — Type parameters and constraints, when generics pay and when an interface is better, `slices`/`maps`/`cmp`, iterators with `iter.Seq`
+4. designing-types — Enumerations with `iota`, avoiding `any`, struct tags, constructors that validate, unexported fields
+
+Module `03-concurrency` "Concurrency the Go way"
+1. goroutine-lifetimes — Every goroutine has an owner and a way to stop; leaks and how they look in production; `sync.WaitGroup`; who closes a channel
+2. channels-and-select — Unbuffered vs buffered semantics, `close` and `range`, nil channels, `select` with timeouts and `default`, pipelines and fan-in/fan-out
+3. context-and-cancellation — Propagation rules (first parameter, never stored), deadlines and timeouts, `WithCancelCause`, values used sparingly, honouring cancellation in loops and I/O
+4. errgroup-and-bounded-parallelism — `errgroup.WithContext` and `SetLimit`, worker pools vs a semaphore, first-error cancellation, collecting results, `singleflight`
+5. sharing-memory-safely — When a mutex beats a channel, `RWMutex`, `atomic`, `sync.Once`, copying locks, what the race detector finds and what it cannot
+6. concurrency-in-production — Timeouts everywhere, backpressure and rate limiting, graceful shutdown, tickers, reading a goroutine dump
+
+Module `04-services-in-go` "Building services: the standard library first"
+1. net-http-done-right — `http.Handler`, `ServeMux` method and wildcard patterns, middleware, server timeouts, graceful shutdown, when to reach for chi
+2. json-and-apis — `encoding/json` traps (zero values, `omitempty`, unknown fields, numbers), validating requests, error responses
+3. databases-with-database-sql-pgx-and-sqlc — The pool, contexts and transactions, pgx, sqlc against ORMs, migrations
+4. configuration-logging-and-observability — Flags and environment, `log/slog`, OpenTelemetry, metrics, pprof endpoints
+5. structure-and-dependency-injection — Wiring in `main`, a testable `run` function, constructors over frameworks, interfaces at the seams
+
+Module `05-testing-and-tooling` "Testing and tooling"
+1. table-driven-tests — `testing` idioms, subtests, `t.Helper` and `t.Cleanup`, `cmp.Diff`, golden files, the assertion-library debate
+2. testing-with-dependencies — Fakes over mocks, `httptest`, time under test, containers for integration tests
+3. fuzzing-benchmarks-and-profiling — `go test -fuzz`, benchmarks and `benchstat`, CPU and heap profiles, the execution tracer
+4. vet-staticcheck-and-ci — `gofmt` and `goimports`, `go vet`, staticcheck, golangci-lint, `govulncheck`, module hygiene, a CI recipe
+
+Module `06-performance-and-production` "Performance and production"
+1. memory-and-the-garbage-collector — Escape analysis, allocation, `GOGC` and `GOMEMLIMIT`, containers, `sync.Pool`
+2. the-scheduler-in-production — G, M and P under load, `GOMAXPROCS` and cgroups, blocking system calls, latency tails
+3. shipping-go-binaries — Static binaries, cross-compilation, build tags, version stamping, small images, `go:embed`
+4. reading-and-reviewing-go — A review checklist drawn from Go Code Review Comments and the Google style decisions; reading a large Go codebase
+
+Capstone (on the learner's machine, starter repository and test suite): the same job-queue HTTP service with
+`net/http`, pgx and sqlc on Postgres and `slog`, built in milestones.
+
 ## Practice problems — the Ascend 150
 
 Lists: `core-75` (a subset) and `ascend-150`. Patterns must match the

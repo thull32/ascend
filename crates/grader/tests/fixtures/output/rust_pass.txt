@@ -1,0 +1,7 @@
+
+running 1 test
+learner output from a passing test
+test passes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+

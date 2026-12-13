@@ -38,7 +38,10 @@ export interface TrackOverview {
   title: string;
   description: string;
   icon: string;
-  phase: number;
+  /** null for an elective track, which sits outside the phases. */
+  phase: number | null;
+  /** Electives (language tracks, say) stay off the roadmap until the learner enrols. */
+  elective: boolean;
   lesson_count: number;
   estimated_hours: number;
   modules: ModuleOverview[];
@@ -108,6 +111,19 @@ export interface ExerciseSpec {
   tests: TestCase[];
   hints: string[];
   time_limit_ms: number;
+  /** Program exercises (rust/go): the test file per language, read-only for the learner. */
+  test_file?: Record<string, string>;
+  /** Program exercises: the test functions the server runs, per language. */
+  test_names?: Record<string, string[]>;
+  /** Program exercises: lints beyond the defaults (`clippy::unwrap_used`). */
+  lints?: string[];
+  /** Program exercises: patterns the learner's file must not contain. */
+  forbid?: ForbidRule[];
+}
+
+export interface ForbidRule {
+  pattern: string;
+  message: string;
 }
 
 export interface Heading {
@@ -207,7 +223,28 @@ export interface Roadmap {
   phases: { phase: number; title: string; modules: RoadmapModule[] }[];
   remaining_hours: number;
   weeks_at_current_pace: number;
-  next_lesson: { slug: string; title: string; module_title: string } | null;
+  next_lesson: RoadmapNext | null;
+  electives: RoadmapElective[];
+}
+
+export interface RoadmapNext {
+  slug: string;
+  title: string;
+  module_title: string;
+}
+
+export interface RoadmapElective {
+  track_slug: string;
+  track_title: string;
+  description: string;
+  icon: string;
+  enrolled: boolean;
+  estimated_hours: number;
+  lesson_count: number;
+  completed: number;
+  modules: RoadmapModule[];
+  /** Only once enrolled. */
+  next_lesson: RoadmapNext | null;
 }
 
 export interface QuizPublicQuestion {
@@ -243,7 +280,43 @@ export interface Submission {
 /** POST /api/submissions: the server ran the code; this is its verdict. */
 export interface GradedSubmission extends Submission {
   compile_error: string | null;
-  tests: { index: number; passed: boolean; error: string | null; ms: number | null }[];
+  tests: GradedTest[];
+  /** Compiler and linter findings (rust/go); absent or [] for python/javascript. */
+  diagnostics?: Diagnostic[];
+  /** Checks beyond the tests (rust/go); absent or [] for python/javascript. */
+  checks?: SubmissionCheck[];
+}
+
+export interface GradedTest {
+  index: number;
+  passed: boolean;
+  error: string | null;
+  ms: number | null;
+  /** rust/go: the test function's name. */
+  name?: string | null;
+  /** rust/go: what the test printed (the panic message, `t.Errorf` lines). */
+  output?: string | null;
+}
+
+export interface Diagnostic {
+  severity: "error" | "warning";
+  file: "source" | "tests";
+  /** 1-based; 0 when the tool gave no position. */
+  line: number;
+  column: number;
+  end_line: number;
+  end_column: number;
+  code: string | null;
+  /** One line. */
+  message: string;
+  /** The compiler's own multi-line rendering, shown verbatim. */
+  rendered: string;
+}
+
+export interface SubmissionCheck {
+  id: "lint" | "forbid";
+  passed: boolean;
+  message: string;
 }
 
 export interface CommentView {
@@ -374,6 +447,11 @@ export interface LessonPlan {
   minutes: number;
 }
 
+export interface ElectiveLessonPlan extends LessonPlan {
+  track_slug: string;
+  track_title: string;
+}
+
 export interface CalendarDay {
   day: string;
   minutes: number;
@@ -403,7 +481,10 @@ export interface Daily {
   streak: Streak;
   review: ReviewPlan;
   code: CodePlan | null;
+  /** The core roadmap's next lesson. */
   lesson: LessonPlan | null;
+  /** The next lesson of each elective track the learner is enrolled in and has not finished. */
+  electives: ElectiveLessonPlan[];
   /** Days with anything on them in the last 126, oldest first. */
   calendar: CalendarDay[];
   /** The whole catalogue, earned or not. */

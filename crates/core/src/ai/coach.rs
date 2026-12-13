@@ -274,7 +274,8 @@ impl CoachService {
         s.push_str(COACH_PERSONA);
         s.push_str("\n\n# Curriculum map\n");
         for t in &self.curriculum.tracks {
-            s.push_str(&format!("- {} ({}): ", t.title, t.slug));
+            let elective = if t.elective { ", elective: not on the roadmap unless the learner enrols" } else { "" };
+            s.push_str(&format!("- {} ({}{elective}): ", t.title, t.slug));
             s.push_str(&t.modules.iter().map(|m| m.title.as_str()).collect::<Vec<_>>().join(", "));
             s.push('\n');
         }

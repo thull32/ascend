@@ -71,9 +71,12 @@ pub async fn suggest(
     let client = coach.client()?;
 
     let curriculum = coach.curriculum();
+    // Only the default roadmap's modules: electives are not on it until the
+    // learner enrols, so a preference on one would change nothing they see.
     let modules: Vec<(String, String, String)> = curriculum
         .tracks
         .iter()
+        .filter(|t| !t.elective)
         .flat_map(|t| {
             t.modules.iter().map(move |m| (m.slug.clone(), format!("{} / {}", t.title, m.title), m.description.clone()))
         })

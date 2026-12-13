@@ -7,6 +7,7 @@ pub mod coach;
 pub mod comments;
 pub mod curriculum;
 pub mod daily;
+pub mod electives;
 pub mod health;
 pub mod interviews;
 pub mod problems;

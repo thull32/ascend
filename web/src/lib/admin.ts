@@ -123,6 +123,8 @@ export interface UserDetail {
   audit: AuditEntry[];
   invite: { invite_id: string; note: string; created_at: string } | null;
   reports: ReportRow[];
+  /** Slugs of the elective tracks the learner is enrolled in. */
+  electives: string[];
 }
 
 export type ReportCategory = "mistake" | "broken" | "unclear" | "other";
@@ -207,7 +209,7 @@ export interface ContentReport {
   quiz_questions: number;
   exercises: number;
   problems: number;
-  tracks: { slug: string; title: string; phase: number; lesson_count: number; estimated_hours: number; modules: { slug: string; title: string; estimated_hours: number; lessons: LessonStats[] }[] }[];
+  tracks: { slug: string; title: string; phase: number | null; elective: boolean; lesson_count: number; estimated_hours: number; modules: { slug: string; title: string; estimated_hours: number; lessons: LessonStats[] }[] }[];
   problem_stats: { slug: string; title: string; difficulty: Difficulty; patterns: string[]; tests: number; has_walkthrough: boolean; attempts: number; learners: number; solvers: number; comments: number }[];
 }
 

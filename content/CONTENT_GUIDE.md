@@ -98,14 +98,25 @@ slug: data-structures
 title: Core Data Structures
 description: One sentence. What you can do after this track.
 icon: layers            # lucide icon name (see below)
-phase: 2                # 1..6, see OUTLINE.md
+phase: 2                # 1..6, see OUTLINE.md; required unless elective
+elective: false         # optional, default false (see below)
 ---
 Intro paragraph(s) in Markdown: what this track covers, why it matters for
 the senior bar, how it connects to other tracks.
 ```
 
 Icons: `compass, layers, cpu, git-branch, network, database, server, workflow,
-brain, sparkles, briefcase, book, shield, activity, box`.
+brain, sparkles, briefcase, book, shield, activity, box, code, terminal`.
+
+**Elective tracks.** `elective: true` marks a track not every learner wants,
+such as a language track (Rust, Go). An elective has **no `phase`** (setting
+one is an error, as is omitting `phase` on a core track): it is listed on its
+own under "Languages and electives" on the curriculum page and under
+"Electives" on the roadmap, and stays out of the roadmap's phases, remaining
+hours and next lesson. A learner who enrols (`PUT /api/electives/<track>`) sees
+its next lesson there. Its lessons link previous/next only among themselves,
+so the core path never runs into an elective. Give it the next free `<nn>`
+prefix like any track; module prerequisites may point into the core tracks.
 
 ### module.md
 ```yaml
@@ -297,6 +308,16 @@ For classes (e.g. `MinStack`) set `entry` to the class name and make each test
 `args: [["push",1],["push",2],["getMin"]]` with `expected` being the list of
 return values (`[null, null, 1]`); the runner instantiates and replays.
 1–2 exercises per DS/algorithm lesson; optional elsewhere.
+
+#### Language tracks: the program form
+
+Exercises in the Rust and Go tracks use a different form: no `entry` or
+`tests`, but a `test_file` the server compiles with the learner's file, plus
+optional `lints` and `forbid`. It runs only on the server. The format, the
+rules and how solutions are checked are in `LANGUAGE_GUIDE.md` ("Exercises:
+real compilers, real tests"). A "Fix it" starter that is deliberately not
+valid syntax opts out of the formatting check with a top-level YAML comment,
+`# starter-unformatted: <why>` (`scripts/check_program_exercises.py`).
 
 ### Quiz — ```` ```quiz ```` (YAML list)
 

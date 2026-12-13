@@ -1,0 +1,46 @@
+# The crates a `rust` block in a lesson (and a file in solutions/examples/rust/)
+# may use. `scripts/check_code_blocks.py` compiles every block and example file
+# natively against exactly these dependencies, at the versions in Cargo.lock
+# (content/LANGUAGE_GUIDE.md, "Code blocks"). This is not the exercise sandbox:
+# exercises compile against crates/builder/toolchain/rust, for wasm32-wasip1.
+#
+# Adding a crate:
+#   1. Add it below, with the features the lesson uses (prefer a crate already
+#      here, and the standard library over either).
+#   2. Resolve it, from the repository root (the only step that needs the network):
+#        cargo update --manifest-path solutions/examples/rust/Cargo.toml -p <crate>
+#      A crate that is also in crates/builder/toolchain/rust/Cargo.lock keeps that
+#      file's version: pin it with `--precise <version>` if cargo picks another.
+#   3. Commit Cargo.toml and Cargo.lock together. CI audits this Cargo.lock
+#      (cargo audit) and re-fetches when it changes.
+#
+# Not a member of the repository's workspace (its own `[workspace]` below).
+[package]
+name = "examples"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Cargo needs one target to resolve and audit the manifest; the checker
+# generates its own project with a target per block.
+[lib]
+path = "lib.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util", "timeout", "limit"] }
+tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "request-id", "cors"] }
+http-body-util = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+futures = "0.3"
+bytes = "1"
+itertools = "0.15"
+rayon = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[workspace]

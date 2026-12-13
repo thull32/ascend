@@ -18,7 +18,9 @@ import sys
 
 import yaml
 
-QUIZ = re.compile(r"```quiz\n(.*?)```", re.S)
+# Anchored like the content loader (crates/core/src/content/blocks.rs), so a
+# fenced code block indented inside a question does not end the quiz.
+QUIZ = re.compile(r"^```quiz\n(.*?)^```[ \t]*$", re.S | re.M)
 
 
 def files(paths: list[str]) -> list[pathlib.Path]:

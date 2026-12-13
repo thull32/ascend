@@ -6,7 +6,8 @@
 //!   into `study_days`.
 //! * **The plan.** Reading alone does not make a day: [`Daily`] offers a
 //!   short text review (the same Leitner schedule as the audio review, see
-//!   [`super::review`]), one coding problem and the next lesson.
+//!   [`super::review`]), one coding problem and the next lesson, plus the
+//!   next lesson of each elective track the learner is enrolled in.
 //! * **Streak.** Unchanged: a day with any completed step
 //!   ([`super::activity`]), with one missed day a week forgiven. Time on a
 //!   page counts toward the goal, not the streak.
@@ -24,7 +25,7 @@ use uuid::Uuid;
 use super::activity::{self, LOCAL_TODAY, Streak};
 use super::progress::ProgressSummary;
 use super::review::{self, GAP_DAYS, MAX_NEW, NEW_PER_LESSON, TARGET};
-use super::roadmap::RoadmapNext;
+use super::roadmap::{RoadmapElective, RoadmapNext};
 use crate::content::Curriculum;
 use crate::content::model::Difficulty;
 use crate::email::{self, Mailer};
@@ -49,7 +50,11 @@ pub struct Daily {
     pub streak: Streak,
     pub review: ReviewPlan,
     pub code: Option<CodePlan>,
+    /// The core roadmap's next lesson.
     pub lesson: Option<LessonPlan>,
+    /// The next lesson of each elective track the learner is enrolled in
+    /// and has not finished, in curriculum order.
+    pub electives: Vec<ElectiveLessonPlan>,
     /// Days with anything on them, oldest first; a day not listed is empty.
     pub calendar: Vec<CalendarDay>,
     pub badges: Vec<Badge>,
@@ -85,6 +90,16 @@ pub struct LessonPlan {
     pub title: String,
     pub module_title: String,
     pub minutes: u32,
+}
+
+/// An enrolled elective's next lesson: its track, then the lesson's own
+/// fields, as in [`LessonPlan`].
+#[derive(Debug, Serialize)]
+pub struct ElectiveLessonPlan {
+    pub track_slug: String,
+    pub track_title: String,
+    #[serde(flatten)]
+    pub lesson: LessonPlan,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -276,13 +291,16 @@ impl DailyService {
         })
     }
 
-    /// Everything the Today card, calendar and badges need.
+    /// Everything the Today card, calendar and badges need. `next_lesson` is
+    /// the core roadmap's; `electives` are the roadmap's elective tracks,
+    /// of which the enrolled ones with a lesson left are offered too.
     pub async fn overview(
         &self,
         user_id: Uuid,
         goal_minutes: i16,
         progress: &ProgressSummary,
         next_lesson: Option<RoadmapNext>,
+        electives: Vec<RoadmapElective>,
     ) -> AppResult<Daily> {
         let day = activity::today(&self.db, user_id).await?;
         let active = activity::days(&self.db, user_id, day).await?;
@@ -324,18 +342,22 @@ impl DailyService {
                 Measure::LongestStreak => u64::from(streak.longest),
                 Measure::GoalDays => u64::try_from(goal_days).unwrap_or(0),
                 Measure::Solved => progress.problems_solved as u64,
-                Measure::Lessons => progress.lessons_completed as u64,
+                // Every finished lesson, on the learner's path or not.
+                Measure::Lessons => progress.completed_slugs.len() as u64,
                 Measure::Reviewed => u64::try_from(reviewed).unwrap_or(0),
             })
             .await?;
 
         let remaining = self.pick(user_id, day, today.reviewed as usize, &today.introduced).await?.len();
-        let lesson = next_lesson.map(|n| LessonPlan {
-            minutes: self.curriculum.lesson(&n.slug).map(|l| l.summary.minutes).unwrap_or_default(),
-            slug: n.slug,
-            title: n.title,
-            module_title: n.module_title,
-        });
+        let lesson = next_lesson.map(|n| self.lesson_plan(n));
+        let electives = electives
+            .into_iter()
+            .filter(|e| e.enrolled)
+            .filter_map(|e| {
+                let lesson = self.lesson_plan(e.next_lesson?);
+                Some(ElectiveLessonPlan { track_slug: e.track_slug, track_title: e.track_title, lesson })
+            })
+            .collect();
         Ok(Daily {
             day,
             goal_minutes,
@@ -345,9 +367,19 @@ impl DailyService {
             review: ReviewPlan { done: today.reviewed as usize, remaining },
             code: self.code(user_id, day, progress).await?,
             lesson,
+            electives,
             calendar,
             badges,
         })
+    }
+
+    fn lesson_plan(&self, next: RoadmapNext) -> LessonPlan {
+        LessonPlan {
+            minutes: self.curriculum.lesson(&next.slug).map(|l| l.summary.minutes).unwrap_or_default(),
+            slug: next.slug,
+            title: next.title,
+            module_title: next.module_title,
+        }
     }
 
     /// Inserts the badges the learner has reached and returns the catalogue

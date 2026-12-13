@@ -1,16 +1,19 @@
 import { Check, Lock, Star, StarOff } from "lucide-react";
 import { Link } from "react-router";
 import { useAuth } from "../lib/auth";
-import { useRoadmap, useSetModulePreference } from "../lib/queries";
-import { PageTitle, Progress, Spinner } from "../components/ui";
-import { cn, formatHours } from "../lib/utils";
-import type { RoadmapModule } from "../lib/types";
+import { useRoadmap, useSetElective, useSetModulePreference } from "../lib/queries";
+import { Badge, ErrorBox, PageTitle, Progress, Spinner } from "../components/ui";
+import { cn, formatHours, plural, trackSummary } from "../lib/utils";
+import type { RoadmapElective, RoadmapModule } from "../lib/types";
 import { RoadmapPersonaliser } from "../components/RoadmapPersonaliser";
+import { TrackIcon } from "../components/TrackIcon";
+import { EnrolButton } from "../components/ElectiveEnrol";
 
 export default function RoadmapPage() {
   const { user } = useAuth();
   const roadmap = useRoadmap();
   const setPref = useSetModulePreference();
+  const setElective = useSetElective();
   if (!roadmap.data) return <Spinner className="mt-20" />;
   const r = roadmap.data;
   return (
@@ -19,7 +22,7 @@ export default function RoadmapPage() {
         title="Your roadmap"
         subtitle={
           user
-            ? `${formatHours(r.remaining_hours)} remaining at ${user.weekly_hours} h/week ≈ ${Math.ceil(r.weeks_at_current_pace)} weeks. Mark modules you already know as confident; star the ones you need first.`
+            ? `${formatHours(r.remaining_hours)} remaining at ${user.weekly_hours} h/week ≈ ${plural(Math.ceil(r.weeks_at_current_pace), "week")}. Mark modules you already know as confident; star the ones you need first.`
             : "The full path, foundations to senior craft. Sign in to personalise it and track progress."
         }
       />
@@ -39,7 +42,68 @@ export default function RoadmapPage() {
           </li>
         ))}
       </ol>
+      {r.electives.length > 0 && (
+        <section className="mt-10" data-testid="roadmap-electives">
+          <h2 className="text-lg font-semibold">Electives</h2>
+          <p className="mb-3 mt-1 text-sm text-muted">
+            Language tracks and other electives sit outside the roadmap and never count toward the hours above.{" "}
+            {user ? (
+              "Enrol in one to follow it alongside; leave whenever you like, and your progress stays."
+            ) : (
+              <>
+                <Link to="/login" className="text-accent">
+                  Sign in
+                </Link>{" "}
+                to enrol in one and follow it alongside.
+              </>
+            )}
+          </p>
+          {setElective.error && <ErrorBox error={setElective.error} className="mb-3" />}
+          <ul className="space-y-2">
+            {r.electives.map((e) => (
+              <ElectiveRow
+                key={e.track_slug}
+                e={e}
+                canEnrol={!!user}
+                busy={setElective.isPending && setElective.variables?.track === e.track_slug}
+                onEnrol={(enrolled) => setElective.mutate({ track: e.track_slug, enrolled })}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
+  );
+}
+
+export function ElectiveRow({ e, canEnrol, busy, onEnrol }: { e: RoadmapElective; canEnrol: boolean; busy: boolean; onEnrol: (enrolled: boolean) => void }) {
+  const done = e.lesson_count > 0 && e.completed === e.lesson_count;
+  return (
+    <li className={cn("rounded-xl border border-line bg-elev p-4", e.enrolled && "border-accent/60")} data-testid="roadmap-elective">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <TrackIcon name={e.icon} className="h-4 w-4 shrink-0 text-accent" />
+            <Link to={`/learn/${e.track_slug}`} className="font-medium hover:text-accent">
+              {e.track_title}
+            </Link>
+            {e.enrolled && <Badge className="text-accent">Enrolled</Badge>}
+          </div>
+          <p className="text-xs text-muted">
+            {trackSummary(e.modules.length, e.lesson_count, e.estimated_hours)}
+          </p>
+          <p className="mt-1 text-sm text-muted">{e.description}</p>
+        </div>
+        {canEnrol && <EnrolButton enrolled={e.enrolled} busy={busy} onEnrol={onEnrol} />}
+      </div>
+      {(e.enrolled || e.completed > 0) && <Progress value={e.completed} max={e.lesson_count} className="mt-3" />}
+      {e.next_lesson && (
+        <Link to={`/learn/${e.next_lesson.slug}`} className="mt-2 inline-block text-xs text-accent">
+          {e.completed > 0 ? "Continue" : "Start"}: {e.next_lesson.title} →
+        </Link>
+      )}
+      {e.enrolled && done && <p className="mt-2 text-xs text-success">Complete</p>}
+    </li>
   );
 }
 
@@ -55,7 +119,7 @@ function ModuleRow({ m, canEdit, onPref }: { m: RoadmapModule; canEdit: boolean;
             {m.title}
           </Link>
           <p className="text-xs text-muted">
-            {m.track_title} · {m.lesson_count} lessons · {formatHours(m.estimated_hours)}
+            {m.track_title} · {plural(m.lesson_count, "lesson")} · {formatHours(m.estimated_hours)}
           </p>
           <p className="mt-1 text-sm text-muted">{m.description}</p>
           {m.locked_by.length > 0 && !skipped && (

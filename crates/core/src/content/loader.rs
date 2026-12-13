@@ -52,7 +52,26 @@ struct TrackFm {
     description: String,
     #[serde(default = "default_icon")]
     icon: String,
-    phase: u8,
+    /// Required for a core track; must be absent on an elective.
+    #[serde(default)]
+    phase: Option<u8>,
+    #[serde(default)]
+    elective: bool,
+}
+
+impl TrackFm {
+    /// A core track sits in a phase (1 or later); an elective sits outside
+    /// the phases, so a phase on one would be silently ignored: refuse it.
+    fn checked_phase(&self, file: &str) -> Result<Option<u8>, ContentError> {
+        let reason = match (self.elective, self.phase) {
+            (false, Some(p)) if p >= 1 => return Ok(Some(p)),
+            (true, None) => return Ok(None),
+            (false, Some(_)) => "phase must be 1 or later",
+            (false, None) => "missing `phase` (or mark the track `elective: true`)",
+            (true, Some(_)) => "an elective track is not part of a phase: remove `phase`",
+        };
+        Err(ContentError::FrontMatter { file: file.into(), reason: reason.into() })
+    }
 }
 fn default_icon() -> String {
     "book".into()
@@ -171,7 +190,19 @@ pub fn load_curriculum(source: &ContentSource) -> Result<Arc<Curriculum>, Conten
         ContentSource::Embedded => collect_embedded(&EMBEDDED, &mut files),
         ContentSource::Disk(root) => collect_disk(root, root, &mut files)?,
     }
+    build(files)
+}
 
+/// Builds a curriculum from `(path relative to content/, text)` pairs; how
+/// unit tests make a small curriculum without touching the filesystem.
+#[cfg(test)]
+pub(crate) fn curriculum_from_files<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<Arc<Curriculum>, ContentError> {
+    build(files.into_iter().map(|(p, t)| (p.to_string(), t.to_string())).collect())
+}
+
+fn build(files: BTreeMap<String, String>) -> Result<Arc<Curriculum>, ContentError> {
     let mut hasher = Sha256::new();
     for (path, text) in &files {
         hasher.update(path.as_bytes());
@@ -241,10 +272,11 @@ pub fn load_curriculum(source: &ContentSource) -> Result<Arc<Curriculum>, Conten
     let mut tracks: Vec<Track> = Vec::new();
     let mut lessons: HashMap<String, Arc<Lesson>> = HashMap::new();
     let mut lesson_slug_to_file: HashMap<String, String> = HashMap::new();
-    // (lesson, module index in track, track index) in order, for prev/next linking
-    let mut ordered: Vec<(Arc<Lesson>, usize, usize)> = Vec::new();
+    // Every lesson in order, with the reading path it belongs to (None: the
+    // core curriculum; Some(track): that elective on its own), for prev/next.
+    let mut ordered: Vec<(Arc<Lesson>, Option<String>)> = Vec::new();
 
-    for (ti, track_dir) in track_dirs.keys().enumerate() {
+    for track_dir in track_dirs.keys() {
         let track_file = format!("tracks/{track_dir}/track.md");
         let Some(track_text) = files.get(&track_file) else {
             if lenient() {
@@ -255,6 +287,14 @@ pub fn load_curriculum(source: &ContentSource) -> Result<Arc<Curriculum>, Conten
         };
         let (tfm, tintro): (TrackFm, String) = match parse(&track_file, track_text) {
             Ok(v) => v,
+            Err(e) if lenient() => {
+                eprintln!("warning: skipping track {track_file}: {e} (lenient mode)");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let phase = match tfm.checked_phase(&track_file) {
+            Ok(p) => p,
             Err(e) if lenient() => {
                 eprintln!("warning: skipping track {track_file}: {e} (lenient mode)");
                 continue;
@@ -361,10 +401,11 @@ pub fn load_curriculum(source: &ContentSource) -> Result<Arc<Curriculum>, Conten
                     prev: None,
                     next: None,
                 });
-                ordered.push((lesson, modules.len(), ti));
+                ordered.push((lesson, tfm.elective.then(|| tfm.slug.clone())));
                 summaries.push(summary);
             }
-            let hours = summaries.iter().map(|l| l.minutes as f32).sum::<f32>() / 60.0;
+            // A fold from 0.0: a float `sum` of nothing is -0.0.
+            let hours = summaries.iter().fold(0.0, |h, l| h + l.minutes as f32) / 60.0;
             modules.push(Module {
                 slug: module_slug,
                 track_slug: tfm.slug.clone(),
@@ -382,13 +423,14 @@ pub fn load_curriculum(source: &ContentSource) -> Result<Arc<Curriculum>, Conten
             continue;
         }
         let lesson_count = modules.iter().map(|m| m.lessons.len()).sum();
-        let hours: f32 = modules.iter().map(|m| m.estimated_hours).sum();
+        let hours: f32 = modules.iter().fold(0.0, |h, m| h + m.estimated_hours);
         tracks.push(Track {
             slug: tfm.slug,
             title: tfm.title,
             description: tfm.description,
             icon: tfm.icon,
-            phase: tfm.phase,
+            phase,
+            elective: tfm.elective,
             order: order_of(track_dir),
             intro: tintro.trim().to_string(),
             modules,
@@ -414,17 +456,21 @@ pub fn load_curriculum(source: &ContentSource) -> Result<Arc<Curriculum>, Conten
         }
     }
 
-    // Link prev/next across the global order (tracks are already sorted by dir).
-    for i in 0..ordered.len() {
-        let prev = i
-            .checked_sub(1)
-            .map(|j| LessonRef { slug: ordered[j].0.summary.slug.clone(), title: ordered[j].0.summary.title.clone() });
-        let next =
-            ordered.get(i + 1).map(|n| LessonRef { slug: n.0.summary.slug.clone(), title: n.0.summary.title.clone() });
-        let mut l = (*ordered[i].0).clone();
-        l.prev = prev;
-        l.next = next;
-        lessons.insert(l.summary.slug.clone(), Arc::new(l));
+    // Link prev/next along each reading path (tracks are already sorted by
+    // dir): the core curriculum is one path, and each elective is its own, so
+    // finishing a core track never leads into an elective nor out of one.
+    let mut paths: BTreeMap<Option<String>, Vec<Arc<Lesson>>> = BTreeMap::new();
+    for (lesson, path) in ordered {
+        paths.entry(path).or_default().push(lesson);
+    }
+    let lesson_ref = |l: &Lesson| LessonRef { slug: l.summary.slug.clone(), title: l.summary.title.clone() };
+    for path in paths.values() {
+        for (i, lesson) in path.iter().enumerate() {
+            let mut l = (**lesson).clone();
+            l.prev = i.checked_sub(1).map(|j| lesson_ref(&path[j]));
+            l.next = path.get(i + 1).map(|n| lesson_ref(n));
+            lessons.insert(l.summary.slug.clone(), Arc::new(l));
+        }
     }
 
     // Validate problem -> lesson references now that lessons exist.
@@ -578,9 +624,76 @@ mod tests {
         assert!(c.lesson_count() > 0, "no lessons");
         for t in &c.tracks {
             assert!(!t.modules.is_empty(), "track {} has no modules", t.slug);
-            for m in &t.modules {
+            // An elective's modules may be outlined before their lessons
+            // are written (it stays off the roadmap until a learner enrols).
+            for m in t.modules.iter().filter(|_| !t.elective) {
                 assert!(!m.lessons.is_empty(), "module {} has no lessons", m.slug);
             }
         }
+    }
+
+    fn track_md(slug: &str, extra: &str) -> String {
+        format!("---\nslug: {slug}\ntitle: {slug}\ndescription: A track.\n{extra}---\nIntro.\n")
+    }
+    const MODULE: &str = "---\nslug: one\ntitle: One\ndescription: A module.\n---\n";
+    const LESSON: &str = "---\nslug: first\ntitle: First\ndescription: A lesson.\nminutes: 30\n---\nBody.\n";
+
+    /// Two core tracks around an elective one, each with one lesson.
+    fn with_tracks(core_a: &str, elective: &str, core_b: &str) -> Result<Arc<Curriculum>, ContentError> {
+        curriculum_from_files([
+            ("tracks/01-a/track.md", core_a),
+            ("tracks/01-a/01-one/module.md", MODULE),
+            ("tracks/01-a/01-one/01-first.md", LESSON),
+            ("tracks/02-lang/track.md", elective),
+            ("tracks/02-lang/01-one/module.md", MODULE),
+            ("tracks/02-lang/01-one/01-first.md", LESSON),
+            ("tracks/03-b/track.md", core_b),
+            ("tracks/03-b/01-one/module.md", MODULE),
+            ("tracks/03-b/01-one/01-first.md", LESSON),
+        ])
+    }
+
+    #[test]
+    fn elective_tracks_load_outside_the_phases() {
+        let (a, lang, b) = (
+            track_md("a", "phase: 1\n"),
+            track_md("lang", "elective: true\nicon: code\n"),
+            track_md("b", "phase: 2\n"),
+        );
+        let c = with_tracks(&a, &lang, &b).expect("loads");
+        let t = c.track("lang").unwrap();
+        assert!(t.elective);
+        assert_eq!(t.phase, None);
+        assert_eq!((t.lesson_count, t.estimated_hours), (1, 0.5));
+        assert!(c.elective("lang").is_some() && c.elective("a").is_none());
+        let a = c.track("a").unwrap();
+        assert_eq!((a.elective, a.phase), (false, Some(1)));
+        let json = serde_json::to_value(t).unwrap();
+        assert_eq!((json["elective"].as_bool(), json["phase"].is_null()), (Some(true), true));
+
+        // The core path skips the elective, which is a path of its own.
+        let first_a = c.lesson("a/one/first").unwrap();
+        assert_eq!(first_a.next.as_ref().map(|n| n.slug.as_str()), Some("b/one/first"));
+        let first_b = c.lesson("b/one/first").unwrap();
+        assert_eq!(first_b.prev.as_ref().map(|n| n.slug.as_str()), Some("a/one/first"));
+        let lang = c.lesson("lang/one/first").unwrap();
+        assert!(lang.prev.is_none() && lang.next.is_none());
+    }
+
+    #[test]
+    fn phase_is_required_for_core_tracks_and_refused_for_electives() {
+        let ok = track_md("a", "phase: 1\n");
+        let lang = track_md("lang", "elective: true\n");
+        for (bad, why) in [
+            (track_md("b", ""), "missing `phase`"),
+            (track_md("b", "phase: 0\n"), "phase must be 1 or later"),
+            (track_md("b", "elective: true\nphase: 3\n"), "remove `phase`"),
+        ] {
+            let err = with_tracks(&ok, &lang, &bad).expect_err(why).to_string();
+            assert!(err.contains(why) && err.contains("tracks/03-b/track.md"), "{err}");
+        }
+        let b = track_md("b", "phase: 2\n");
+        let err = with_tracks(&ok, &track_md("lang", "elective: yes please\n"), &b).expect_err("not a bool");
+        assert!(err.to_string().contains("02-lang"), "{err}");
     }
 }

@@ -34,6 +34,7 @@ mod m0017_admin_audit;
 mod m0018_reports_invites_digest;
 mod m0019_report_submission;
 mod m0020_daily_learning;
+mod m0021_track_enrolments;
 
 pub struct Migrator;
 
@@ -61,6 +62,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0018_reports_invites_digest::Migration),
             Box::new(m0019_report_submission::Migration),
             Box::new(m0020_daily_learning::Migration),
+            Box::new(m0021_track_enrolments::Migration),
         ]
     }
 }

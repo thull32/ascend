@@ -1,0 +1,9 @@
+=== RUN   TestSubtests
+=== RUN   TestSubtests/1+1
+=== RUN   TestSubtests/2+2
+    exercise_test.go:45: Add(2, 2) = 4, want 5
+        second line
+--- FAIL: TestSubtests (0.00s)
+    --- PASS: TestSubtests/1+1 (0.00s)
+    --- FAIL: TestSubtests/2+2 (0.00s)
+FAIL

@@ -23,9 +23,10 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn overview(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Daily>> {
-    let progress = state.progress.summary(user.id).await?;
-    let next = state.roadmap.build(Some(&progress), f32::from(user.weekly_hours)).next_lesson;
-    Ok(Json(state.daily.overview(user.id, user.daily_minutes, &progress, next).await?))
+    let (progress, enrolled) = tokio::try_join!(state.progress.summary(user.id), state.electives.enrolled(user.id))?;
+    let roadmap = state.roadmap.build_for(Some(&progress), &enrolled, f32::from(user.weekly_hours));
+    let daily = state.daily.overview(user.id, user.daily_minutes, &progress, roadmap.next_lesson, roadmap.electives);
+    Ok(Json(daily.await?))
 }
 
 async fn beat(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Beat>> {

@@ -4,7 +4,7 @@ import { Award, BookOpen, CheckCircle2, Circle, Code2, Lock, RotateCcw, X } from
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { calendarGrid, formatDay, type CalendarCell } from "../lib/days";
-import type { Daily, DailyBadge } from "../lib/types";
+import type { Daily, DailyBadge, LessonPlan } from "../lib/types";
 import { cn, difficultyColor } from "../lib/utils";
 import { Badge, Card } from "./ui";
 
@@ -71,8 +71,21 @@ function PlanRow({ to, icon, label, detail, done, muted, testId }: { to?: string
   );
 }
 
+function LessonDetail({ lesson }: { lesson: LessonPlan }) {
+  return (
+    <>
+      {lesson.title}
+      <span className="text-xs text-muted">
+        {" "}
+        · {lesson.module_title}
+        {lesson.minutes > 0 ? ` · ${lesson.minutes} min` : ""}
+      </span>
+    </>
+  );
+}
+
 export function TodayCard({ daily, footer }: { daily: Daily; footer?: ReactNode }) {
-  const { review, code, lesson } = daily;
+  const { review, code, lesson, electives } = daily;
   const remaining = daily.goal_minutes - daily.minutes;
   return (
     <Card className="lg:col-span-2">
@@ -124,16 +137,7 @@ export function TodayCard({ daily, footer }: { daily: Daily; footer?: ReactNode 
               testId="continue"
               icon={<BookOpen className="h-4 w-4" />}
               label="Read"
-              detail={
-                <>
-                  {lesson.title}
-                  <span className="text-xs text-muted">
-                    {" "}
-                    · {lesson.module_title}
-                    {lesson.minutes > 0 ? ` · ${lesson.minutes} min` : ""}
-                  </span>
-                </>
-              }
+              detail={<LessonDetail lesson={lesson} />}
             />
           ) : (
             <PlanRow
@@ -143,6 +147,15 @@ export function TodayCard({ daily, footer }: { daily: Daily; footer?: ReactNode 
               muted
             />
           )}
+          {electives.map((e) => (
+            <PlanRow
+              key={e.track_slug}
+              to={`/learn/${e.slug}`}
+              icon={<BookOpen className="h-4 w-4" />}
+              label={`Read · ${e.track_title}`}
+              detail={<LessonDetail lesson={e} />}
+            />
+          ))}
         </div>
       </div>
       {footer ? <div className="mt-4 text-xs text-muted">{footer}</div> : null}

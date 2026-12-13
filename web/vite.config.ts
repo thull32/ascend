@@ -22,6 +22,8 @@ export default defineConfig({
         // content deploy doesn't invalidate the learner's cached editor.
         manualChunks(id: string) {
           if (id.includes("node_modules/mermaid")) return "mermaid";
+          // Rust and Go grammars load on first use (CodeEditor), not with the editor.
+          if (/@codemirror\/lang-(rust|go)\/|@lezer\/(rust|go)\//.test(id)) return undefined;
           if (id.includes("@codemirror") || id.includes("@uiw/react-codemirror")) return "editor";
           if (/node_modules\/(react-markdown|remark-|rehype-|micromark|mdast|hast|unified|katex)/.test(id)) return "markdown";
           return undefined;

@@ -18,7 +18,10 @@ export default function Dashboard() {
   if (!progress.data || !roadmap.data || !curriculum.data) return <Spinner className="mt-20" />;
   const p = progress.data;
   const r = roadmap.data;
-  const tracks = curriculum.data.tracks;
+  // The learner's path: the core tracks and the electives they joined. The
+  // lesson totals above count the same (GET /api/progress).
+  const enrolled = new Set(r.electives.filter((e) => e.enrolled).map((e) => e.track_slug));
+  const tracks = curriculum.data.tracks.filter((t) => !t.elective || enrolled.has(t.slug));
   const streak = daily.data?.streak.days ?? p.streak_days;
   const note = daily.data ? freezeNote(daily.data, addDays(daily.data.day, -1)) : null;
   const pace = (

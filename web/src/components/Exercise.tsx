@@ -1,21 +1,27 @@
 // Live-coding block used by lessons (exercise fences) and reused by the
-// Problem page. Runs tests in a worker, shows per-test results, persists a
-// submission when signed in, and can hand the code to the coach.
-import { CheckCircle2, ChevronDown, History, Lightbulb, Play, RotateCcw, XCircle } from "lucide-react";
+// Problem page. Python and JavaScript run their tests in a worker for instant
+// feedback, then the server re-runs them and records its verdict. Rust and Go
+// run only on the server (compile, run each test, check warnings and rules).
+// Persists a submission when signed in, and can hand the code to the coach.
+import { CheckCircle2, ChevronDown, History, Lightbulb, Loader2, Lock, Play, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link, useLocation } from "react-router";
+import type { EditorView } from "@codemirror/view";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { useInvalidateProgress } from "../lib/queries";
-import type { ExerciseSpec, GradedSubmission, Submission, TestCase } from "../lib/types";
-import { cn, timeAgo } from "../lib/utils";
+import { isServerLanguage, LANG_LABEL, LINTERS, PROGRAM_FILES } from "../lib/languages";
+import { useFeatures, useInvalidateProgress } from "../lib/queries";
+import type { Diagnostic, ExerciseSpec, ForbidRule, GradedSubmission, Submission, TestCase } from "../lib/types";
+import { cn, plural, timeAgo } from "../lib/utils";
 import { onRunnerStatus, runTests, warmRunner } from "../runner";
 import type { RunResponse, TestResult } from "../runner/protocol";
-import { CodeEditor, type Language } from "./CodeEditor";
+import { CodeEditor, markerRange, type EditorLanguage, type EditorMarker } from "./CodeEditor";
 import { Button, ErrorBox } from "./ui";
 import { useCoachDock } from "./CoachDock";
-import { Markdown } from "./Markdown";
+import { Markdown, MarkdownText } from "./Markdown";
 import { PastAttempts, pastAttemptsKey } from "./PastAttempts";
+import { ProgramResults, runErrorMessage } from "./ProgramResults";
 
 interface Props {
   source: string;
@@ -31,29 +37,33 @@ export default function ExerciseBlock({ source, lessonSlug }: Props) {
     }
   }, [source]);
   if (!spec) return <ErrorBox error="Malformed exercise block" />;
+  // The prompt is typeset as lesson prose at the small size; the title and
+  // the runner opt out of the lesson's prose styles.
   return (
-    <section className="not-prose my-8" data-testid="exercise">
-      <h3 className="mb-1 text-lg font-semibold">Exercise: {spec.title}</h3>
-      <div className="prose-ascend prose prose-sm mb-3 max-w-none text-muted">
-        <ExercisePrompt text={spec.prompt} />
+    <section className="my-8" data-testid="exercise">
+      <h3 className="not-prose mb-1 text-lg font-semibold">
+        Exercise: <MarkdownText inline source={spec.title} />
+      </h3>
+      <Markdown source={spec.prompt} className="prose-ascend prose prose-sm mb-3 max-w-none text-muted" />
+      <div className="not-prose">
+        <CodeRunner
+          targetKind="exercise"
+          targetSlug={lessonSlug ? `${lessonSlug}#${spec.id}` : spec.id}
+          entry={spec.entry}
+          languages={spec.languages}
+          starter={spec.starter}
+          tests={spec.tests}
+          hints={spec.hints}
+          timeLimitMs={spec.time_limit_ms}
+          testFile={spec.test_file}
+          testNames={spec.test_names}
+          lints={spec.lints}
+          forbid={spec.forbid}
+          coachContext={lessonSlug ? { kind: "lesson", slug: lessonSlug } : undefined}
+        />
       </div>
-      <CodeRunner
-        targetKind="exercise"
-        targetSlug={lessonSlug ? `${lessonSlug}#${spec.id}` : spec.id}
-        entry={spec.entry}
-        languages={spec.languages}
-        starter={spec.starter}
-        tests={spec.tests}
-        hints={spec.hints}
-        timeLimitMs={spec.time_limit_ms}
-        coachContext={lessonSlug ? { kind: "lesson", slug: lessonSlug } : undefined}
-      />
     </section>
   );
-}
-
-function ExercisePrompt({ text }: { text: string }) {
-  return <Markdown source={text} />;
 }
 
 export interface CodeRunnerProps {
@@ -69,14 +79,22 @@ export interface CodeRunnerProps {
   height?: string;
   onPassed?: () => void;
   /** Called on every code change; used by the interview room. */
-  onCodeChange?: (code: string, language: Language) => void;
+  onCodeChange?: (code: string, language: EditorLanguage) => void;
   /** Disable the coach hand-off (solo interview mode). */
   noCoach?: boolean;
   /** Save attempts as submissions (off in interviews, where the code is kept with the interview). */
   persist?: boolean;
+  /** Program exercises (rust/go): the read-only test file per language. */
+  testFile?: Record<string, string>;
+  /** Program exercises: the test names per language, for the count. */
+  testNames?: Record<string, string[]>;
+  /** Program exercises: lints beyond the defaults. */
+  lints?: string[];
+  /** Program exercises: what the learner's file must not do. */
+  forbid?: ForbidRule[];
 }
 
-const LANG_LABEL: Record<string, string> = { python: "Python", javascript: "JavaScript", typescript: "TypeScript" };
+const NO_MARKERS: EditorMarker[] = [];
 
 function storageKey(slug: string, lang: string) {
   return `ascend:code:${slug}:${lang}`;
@@ -97,9 +115,10 @@ export function CodeRunner(props: CodeRunnerProps) {
   const invalidate = useInvalidateProgress();
   const qc = useQueryClient();
   const dock = useCoachDock();
-  const langs = props.languages.filter((l) => l in props.starter) as Language[];
-  const preferred = (user?.preferred_language ?? "python") as Language;
-  const [language, setLanguage] = useState<Language>(langs.includes(preferred) ? preferred : (langs[0] ?? "python"));
+  const location = useLocation();
+  const langs = props.languages.filter((l) => l in props.starter) as EditorLanguage[];
+  const preferred = (user?.preferred_language ?? "python") as EditorLanguage;
+  const [language, setLanguage] = useState<EditorLanguage>(langs.includes(preferred) ? preferred : (langs[0] ?? "python"));
   const [code, setCode] = useState<string>(() => load(props.targetSlug, language, props.starter));
   const [result, setResult] = useState<RunResponse | null>(null);
   const [running, setRunning] = useState(false);
@@ -109,8 +128,21 @@ export function CodeRunner(props: CodeRunnerProps) {
   const [saved, setSaved] = useState<Verdict | null>(null);
   /** The attempt put in the editor on arrival, when the browser had no draft. */
   const [restored, setRestored] = useState<Submission | null>(null);
+  /** Rust/Go: the server's reply and the code it graded (markers show while the editor still holds that code). */
+  const [graded, setGraded] = useState<{ result: GradedSubmission; code: string } | null>(null);
+  /** Rust/Go: why the server did not grade the run. */
+  const [runError, setRunError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"source" | "tests">("source");
+  const [jump, setJump] = useState<{ d: Diagnostic; n: number } | null>(null);
+  const views = useRef<{ source: EditorView | null; tests: EditorView | null }>({ source: null, tests: null });
+  const tabIds = useId();
   const runId = useRef(0);
   const restoredFor = useRef<string | null>(null);
+  const serverRun = isServerLanguage(language);
+  const features = useFeatures();
+  /** Rust/Go on a server with no compiler for them: say so before any code is written. */
+  const noCompiler = serverRun && features.data?.compiled_exercises === false;
+  const testFile = serverRun ? props.testFile?.[language] : undefined;
   const persist = !!user && props.persist !== false;
   const attempts = useQuery({
     queryKey: pastAttemptsKey(user?.id, props.targetSlug),
@@ -120,6 +152,10 @@ export function CodeRunner(props: CodeRunnerProps) {
   });
 
   useEffect(() => {
+    if (isServerLanguage(language)) {
+      setStatus(null);
+      return;
+    }
     warmRunner(language);
     return onRunnerStatus(language, (m) => setStatus(m === "ready" ? null : m));
   }, [language]);
@@ -127,8 +163,36 @@ export function CodeRunner(props: CodeRunnerProps) {
   useEffect(() => {
     setCode(load(props.targetSlug, language, props.starter));
     setResult(null);
+    clearServerRun();
+    setTab("source");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [language, props.targetSlug]);
+
+  // Clicking a diagnostic: show its file and put the cursor on its position.
+  useEffect(() => {
+    if (!jump) return;
+    const view = views.current[jump.d.file === "tests" ? "tests" : "source"];
+    if (!view) return;
+    const { from } = markerRange(view.state.doc, jump.d);
+    view.dispatch({ selection: { anchor: from }, scrollIntoView: true });
+    view.focus();
+  }, [jump]);
+
+  const markersFor = (file: "source" | "tests") =>
+    graded && (file === "tests" || graded.code === code) ? (graded.result.diagnostics ?? []).filter((d) => d.file === file && d.line > 0) : NO_MARKERS;
+  // Markers clear as soon as the learner edits the code that was compiled.
+  const sourceMarkers = useMemo(() => markersFor("source"), [graded, code]); // eslint-disable-line react-hooks/exhaustive-deps
+  const testMarkers = useMemo(() => markersFor("tests"), [graded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const jumpTo = (d: Diagnostic) => {
+    setTab(d.file === "tests" && testFile !== undefined ? "tests" : "source");
+    setJump((j) => ({ d, n: (j?.n ?? 0) + 1 }));
+  };
+
+  function clearServerRun() {
+    setGraded(null);
+    setRunError(null);
+  }
 
   useEffect(() => {
     try {
@@ -142,7 +206,34 @@ export function CodeRunner(props: CodeRunnerProps) {
 
   const entry = typeof props.entry === "string" ? props.entry : (props.entry[language] ?? Object.values(props.entry)[0] ?? "solution");
 
+  /** Rust/Go: there is no browser runner, so the server compiles, runs and records. */
+  const runOnServer = async () => {
+    const id = ++runId.current;
+    setRestored(null);
+    setRunning(true);
+    clearServerRun();
+    try {
+      const result = await api.post<GradedSubmission>("/submissions", {
+        target_kind: props.targetKind,
+        target_slug: props.targetSlug,
+        language,
+        code,
+      });
+      if (id !== runId.current) return;
+      setGraded({ result, code });
+      invalidate();
+      void qc.invalidateQueries({ queryKey: ["submissions"] });
+      if (result.passed) props.onPassed?.();
+    } catch (e) {
+      if (id !== runId.current) return;
+      setRunError(runErrorMessage(e));
+    } finally {
+      if (id === runId.current) setRunning(false);
+    }
+  };
+
   const run = async () => {
+    if (isServerLanguage(language)) return runOnServer();
     const id = ++runId.current;
     setRestored(null);
     setRunning(true);
@@ -189,6 +280,7 @@ export function CodeRunner(props: CodeRunnerProps) {
   const reset = () => {
     setCode(props.starter[language] ?? "");
     setResult(null);
+    clearServerRun();
     if (restored) {
       // They chose a clean start: do not restore this target again here.
       try {
@@ -203,9 +295,10 @@ export function CodeRunner(props: CodeRunnerProps) {
   /** Puts a past attempt in the editor, switching language if it needs to
    *  (the language effect then loads it from the draft just written). */
   const applyAttempt = (s: Submission) => {
-    const lang = s.language as Language;
+    const lang = s.language as EditorLanguage;
     setResult(null);
     setSaved(null);
+    clearServerRun();
     if (lang === language) {
       setCode(s.code);
       return;
@@ -232,7 +325,7 @@ export function CodeRunner(props: CodeRunnerProps) {
     restoredFor.current = props.targetSlug;
     const last = attempts.data[0];
     const untouched = code.trim() === (props.starter[language] ?? "").trim() && !declined(props.targetSlug);
-    if (!last || !untouched || !langs.includes(last.language as Language) || last.code.trim() === code.trim()) return;
+    if (!last || !untouched || !langs.includes(last.language as EditorLanguage) || last.code.trim() === code.trim()) return;
     applyAttempt(last);
     setRestored(last);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -241,6 +334,13 @@ export function CodeRunner(props: CodeRunnerProps) {
   const passed = result ? result.results.filter((r) => r.passed).length : 0;
   const total = props.tests.length;
   const allPassed = !!result && !result.compileError && passed === total;
+  const limit = `${Math.round(props.timeLimitMs / 1000)}s limit`;
+  const serverTests = serverRun ? props.testNames?.[language]?.length : undefined;
+  // The checks the server applies besides the tests: warnings always, the exercise's rules when it has any.
+  const serverChecks = 1 + (props.forbid && props.forbid.length > 0 ? 1 : 0);
+  const headerNote = serverRun
+    ? `${serverTests != null ? `${plural(serverTests, "test")} · ` : ""}${plural(serverChecks, "check")} · ${limit} per test · runs on the server`
+    : `${total} tests · ${limit}`;
 
   return (
     <div className="rounded-xl border border-line bg-elev">
@@ -256,11 +356,16 @@ export function CodeRunner(props: CodeRunnerProps) {
             </button>
           ))}
         </div>
-        <span className="ml-auto text-xs text-muted">{status ?? `${total} tests · ${Math.round(props.timeLimitMs / 1000)}s limit`}</span>
+        <span className="ml-auto text-xs text-muted">{status ?? headerNote}</span>
         <Button variant="ghost" onClick={reset} title="Reset to starter code" className="px-2">
           <RotateCcw className="h-4 w-4" />
         </Button>
-        <Button onClick={run} disabled={running} data-testid="run-tests">
+        <Button
+          onClick={run}
+          disabled={running || (serverRun && !user) || noCompiler}
+          title={noCompiler ? `${LANG_LABEL[language]} exercises are not available on this server` : serverRun && !user ? "Sign in to run the tests on the server" : undefined}
+          data-testid="run-tests"
+        >
           <Play className="h-4 w-4" /> {running ? "Running…" : "Run tests"}
         </Button>
       </div>
@@ -275,7 +380,92 @@ export function CodeRunner(props: CodeRunnerProps) {
           </button>
         </div>
       )}
-      <CodeEditor value={code} onChange={setCode} language={language} height={props.height ?? "340px"} />
+      {serverRun && <ProgramRules language={language} lints={props.lints} forbid={props.forbid} />}
+      {serverRun && testFile !== undefined ? (
+        <div>
+          <div role="tablist" aria-label="Files" className="flex gap-1 px-3 pt-2">
+            {(["source", "tests"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                id={`${tabIds}-${t}-tab`}
+                aria-selected={tab === t}
+                aria-controls={`${tabIds}-${t}`}
+                data-testid={t === "tests" ? "test-file-tab" : "source-file-tab"}
+                onClick={() => setTab(t)}
+                className={cn(
+                  "flex items-center gap-1.5 rounded-t-md border border-b-0 px-2.5 py-1 font-mono text-xs",
+                  tab === t ? "border-line bg-elev-2 text-fg" : "border-transparent text-muted hover:text-fg",
+                )}
+              >
+                {PROGRAM_FILES[language][t]}
+                {t === "tests" && <Lock className="h-3 w-3" aria-label="read-only" />}
+              </button>
+            ))}
+          </div>
+          <div role="tabpanel" id={`${tabIds}-source`} aria-labelledby={`${tabIds}-source-tab`} hidden={tab !== "source"}>
+            <CodeEditor
+              value={code}
+              onChange={setCode}
+              language={language}
+              height={props.height ?? "340px"}
+              markers={sourceMarkers}
+              onView={(v) => (views.current.source = v)}
+              aria-label={`Your code, ${PROGRAM_FILES[language].source}`}
+            />
+          </div>
+          <div role="tabpanel" id={`${tabIds}-tests`} aria-labelledby={`${tabIds}-tests-tab`} hidden={tab !== "tests"} data-testid="test-file">
+            <CodeEditor
+              value={testFile}
+              language={language}
+              readOnly
+              height={props.height ?? "340px"}
+              markers={testMarkers}
+              onView={(v) => (views.current.tests = v)}
+              aria-label={`The exercise's tests, ${PROGRAM_FILES[language].tests} (read-only)`}
+            />
+          </div>
+        </div>
+      ) : (
+        <CodeEditor
+          value={code}
+          onChange={setCode}
+          language={language}
+          height={props.height ?? "340px"}
+          markers={serverRun ? sourceMarkers : undefined}
+          onView={(v) => (views.current.source = v)}
+        />
+      )}
+      {serverRun && (
+        <div aria-live="polite">
+          {noCompiler ? (
+            <p className="border-t border-line px-3 py-3 text-sm text-muted" data-testid="compiled-unavailable">
+              {LANG_LABEL[language]} exercises cannot be run on this server: it has no compiler set up for them. You can still read the tests and write your solution here.
+            </p>
+          ) : !user ? (
+            <p className="border-t border-line px-3 py-3 text-sm text-muted" data-testid="sign-in-to-run">
+              {LANG_LABEL[language]} exercises are compiled and run on the server.{" "}
+              <Link to="/login" state={{ from: location.pathname }} className="text-accent">
+                Sign in
+              </Link>{" "}
+              to run the tests. You can read the tests and write your solution without an account.
+            </p>
+          ) : running ? (
+            <p className="flex items-center gap-2 border-t border-line px-3 py-3 text-sm text-muted" data-testid="server-running">
+              <Loader2 className="h-4 w-4 animate-spin" /> Compiling and running on the server…
+            </p>
+          ) : runError ? (
+            <p className="border-t border-line px-3 py-3 text-sm text-warn" role="alert" data-testid="run-error">
+              {runError}
+            </p>
+          ) : graded ? (
+            <div className="border-t border-line px-3 py-3" data-testid="results">
+              <ProgramResults graded={graded.result} language={language} onJump={jumpTo} />
+            </div>
+          ) : null}
+        </div>
+      )}
       {result && (
         <div className="border-t border-line px-3 py-3" data-testid="results">
           {result.compileError ? (
@@ -329,14 +519,47 @@ export function CodeRunner(props: CodeRunnerProps) {
       {hintsShown > 0 && (
         <ol className="space-y-1 border-t border-line px-4 py-3 text-sm">
           {props.hints.slice(0, hintsShown).map((h, i) => (
-            <li key={i} className="flex gap-2">
+            <li key={i} className="flex gap-2" data-testid="hint">
               <span className="text-muted">{i + 1}.</span>
-              <span>{h}</span>
+              <MarkdownText inline links source={h} className="min-w-0 flex-1" />
             </li>
           ))}
         </ol>
       )}
       {persist && <PastAttempts targetSlug={props.targetSlug} languages={langs} onLoad={loadAttempt} />}
+    </div>
+  );
+}
+
+/** What passing takes beyond the tests, shown before the first run. */
+function ProgramRules({ language, lints, forbid }: { language: "rust" | "go"; lints?: string[]; forbid?: ForbidRule[] }) {
+  return (
+    <div className="border-b border-line bg-elev-2/40 px-3 py-2 text-xs text-muted" data-testid="exercise-rules">
+      <p className="flex items-start gap-1.5">
+        <ShieldAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+        <span>
+          To pass, every test must pass and {LINTERS[language]} must report no warnings in your file
+          {lints && lints.length > 0 && (
+            <>
+              {" "}
+              (including <span className="font-mono">{lints.join(", ")}</span>)
+            </>
+          )}
+          .
+        </span>
+      </p>
+      {forbid && forbid.length > 0 && (
+        <div className="mt-1.5 pl-5" data-testid="forbid-rules">
+          <span className="font-medium text-fg">Rules for this exercise:</span>
+          <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-fg">
+            {forbid.map((r) => (
+              <li key={r.pattern}>
+                <MarkdownText inline links source={r.message} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

@@ -8,9 +8,13 @@ import type { CoachStatus, Curriculum, Daily, Lesson, Module, Problem, ProblemSu
 
 const CONTENT_STALE = 30 * 60 * 1000;
 
-/** Optional features this deployment has (an AI key, an email provider). */
+/** Optional features this deployment has (an AI key, an email provider, a compiler for Rust and Go exercises). */
 export const useFeatures = () =>
-  useQuery({ queryKey: ["features"], queryFn: () => api.get<{ ai: boolean; email: boolean; contact: string | null; signups: "open" | "invite"; audio: boolean }>("/features"), staleTime: 10 * 60_000 });
+  useQuery({
+    queryKey: ["features"],
+    queryFn: () => api.get<{ ai: boolean; email: boolean; contact: string | null; signups: "open" | "invite"; audio: boolean; compiled_exercises: boolean }>("/features"),
+    staleTime: 10 * 60_000,
+  });
 export const useCurriculum = () => useQuery({ queryKey: ["curriculum"], queryFn: () => api.get<Curriculum>("/curriculum"), staleTime: CONTENT_STALE });
 export const useTrack = (slug: string) => useQuery({ queryKey: ["track", slug], queryFn: () => api.get<Track>(`/curriculum/tracks/${slug}`), staleTime: CONTENT_STALE });
 export const useModule = (track: string, module: string) =>
@@ -92,6 +96,16 @@ export function useSetLessonStatus() {
   return useMutation({
     mutationFn: ({ slug, status }: { slug: string; status: "in_progress" | "completed" }) => api.put(`/progress/lessons/${slug}`, { status }),
     onSuccess: invalidate,
+  });
+}
+
+export function useSetElective() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ track, enrolled }: { track: string; enrolled: boolean }) => api.put(`/electives/${track}`, { enrolled }),
+    // Stay pending until the roadmap has refetched, so the control never
+    // shows its old label as if the click had not taken.
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ["progress"] }), qc.invalidateQueries({ queryKey: ["roadmap"] })]),
   });
 }
 

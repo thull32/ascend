@@ -1,6 +1,6 @@
 # 0005. Grade submissions on the server, in a WebAssembly sandbox
 
-- Status: accepted
+- Status: accepted; amended by [0007](0007-compiling-rust-and-go.md) (Rust and Go: compiled by a separate build service, run as test binaries in this sandbox)
 - Date: 2026-09-28
 - Amends: [0003](0003-client-side-code-execution.md)
 

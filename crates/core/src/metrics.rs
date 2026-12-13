@@ -24,6 +24,10 @@ pub struct Instruments {
     pub grader_duration: Histogram<f64>,
     /// Time from asking for a grading slot to getting one.
     pub grader_queue_wait: Histogram<f64>,
+    /// Rust and Go builds by language and outcome (built, compile_error, busy, error).
+    pub builder_builds: Counter<u64>,
+    /// Toolchain time per build, by language.
+    pub builder_duration: Histogram<f64>,
     /// Model tokens billed, by kind (input, output, cache_read, cache_write).
     pub ai_tokens: Counter<u64>,
     /// Budget decisions: reserved, refused, settled, released.
@@ -48,6 +52,8 @@ static INSTRUMENTS: LazyLock<Instruments> = LazyLock::new(|| {
         grader_runs: m.u64_counter("ascend.grader.runs").with_description("graded submissions").build(),
         grader_duration: seconds("ascend.grader.duration", "time in the grading sandbox"),
         grader_queue_wait: seconds("ascend.grader.queue_wait", "time waiting for a grading slot"),
+        builder_builds: m.u64_counter("ascend.builder.builds").with_description("Rust and Go builds").build(),
+        builder_duration: seconds("ascend.builder.duration", "toolchain time per build"),
         ai_tokens: m.u64_counter("ascend.ai.tokens").with_description("model tokens billed").build(),
         ai_budget: m.u64_counter("ascend.ai.budget").with_description("daily AI budget decisions").build(),
         ai_first_token: seconds("ascend.ai.first_token", "time to the first streamed text"),

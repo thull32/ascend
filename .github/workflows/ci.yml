@@ -36,14 +36,41 @@ jobs:
       # Grading tests must run here, not skip for want of the runtimes, and
       # every exercise and problem must have passing reference solutions.
       GRADER_REQUIRED: "1"
+      # Likewise the builder's tests (and Rust and Go reference solutions):
+      # the toolchains and the prepared workspace are set up below.
+      BUILDER_REQUIRED: "1"
       REQUIRE_ALL_SOLUTIONS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Two Rusts. Stable, the default, for the repository's own fmt, clippy
+      # and tests (and the grader's test fixtures, compiled for wasm32-wasip1
+      # at test time). And the pinned one learners' code is compiled with in
+      # production (crates/builder/toolchain/rust-version, what the builder
+      # image installs): the builder's workspace, reference solutions, lesson
+      # code blocks and starters are checked with it, so CI and production
+      # agree when clippy changes a lint.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           # Pinned by SHA, the action cannot read the toolchain from its ref.
           toolchain: stable
           components: rustfmt, clippy
+          targets: wasm32-wasip1
+      - name: Pinned learner toolchains
+        id: pinned
+        run: |
+          echo "rust=$(tr -d '[:space:]' < crates/builder/toolchain/rust-version)" >> "$GITHUB_OUTPUT"
+          echo "go=$(tr -d '[:space:]' < crates/builder/toolchain/go-version)" >> "$GITHUB_OUTPUT"
+      - name: Install the pinned Rust (beside stable, which stays the default)
+        run: >-
+          rustup toolchain install "${{ steps.pinned.outputs.rust }}" --profile minimal
+          -c clippy -c rustfmt -t wasm32-wasip1 --no-self-update
+      # The pinned Go (crates/builder/toolchain/go-version), the only Go:
+      # the builder's workspace, lesson code and the grader's test fixtures.
+      # The module and build caches are keyed on the grader fixture's go.mod.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.pinned.outputs.go }}
+          cache-dependency-path: crates/grader/tests/fixtures/go/go.mod
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The server embeds web/dist at compile time; a placeholder is enough for Rust CI.
       - run: mkdir -p web/dist && echo '<!doctype html><title>ci</title>' > web/dist/index.html
@@ -64,16 +91,90 @@ jobs:
         run: |
           bash scripts/grader-runtimes.sh runtimes/grader
           cargo run -q -p ascend-api -- --prepare-grader runtimes/grader
+      # The builder's workspace: the blessed crates built for wasm32-wasip1,
+      # Go's caches warm, staticcheck (scripts/builder-toolchains.sh), with
+      # the pinned toolchains. It is only valid for the compilers that built
+      # it, so their versions are in the key; a change to the blessed set or
+      # the script restores the last workspace for these compilers and
+      # updates it (4 to 6 s, not 30).
+      - name: Toolchain versions
+        id: toolchains
+        run: >-
+          echo "key=rust-$(rustc +${{ steps.pinned.outputs.rust }} -V | cut -d' ' -f2)-$(go env GOVERSION)"
+          >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: builder
+        with:
+          path: runtimes/builder
+          key: builder-${{ steps.toolchains.outputs.key }}-${{ hashFiles('crates/builder/toolchain/**', 'scripts/builder-toolchains.sh') }}
+          restore-keys: builder-${{ steps.toolchains.outputs.key }}-
+      - name: Prepare the builder's toolchain workspace
+        if: steps.builder.outputs.cache-hit != 'true'
+        # Go leaves its module cache read-only; make it writable so the
+        # directory can be deleted (or restored over) like any other.
+        run: |
+          bash scripts/builder-toolchains.sh --require-pinned runtimes/builder
+          chmod -R u+w runtimes/builder
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets
+      # The builder's HTTP service (src/service.rs, the binary, tests/service.rs)
+      # is behind its `server` feature. Linted and tested in their own
+      # invocations, so the workspace builds above keep the feature sets the
+      # other crates really use.
+      - name: Clippy (builder service)
+        run: cargo clippy -p ascend-builder --all-targets --features server
       - run: cargo test --workspace
+      - name: Test (builder service)
+        run: cargo test -p ascend-builder --features server --lib --bins --test service
       - name: Validate curriculum (strict)
         run: cargo run -q -p ascend-core --example validate_content -- ./content
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: pip install pyyaml
+      # Starters, test files and reference solutions of the Rust and Go
+      # exercises are rustfmt and gofmt clean, Go is tab-indented, and every
+      # such exercise has a solution (the tests above grade it). rustfmt is
+      # the pinned toolchain's, like the rest of what learners see.
+      - name: Program exercises (formatting, solutions)
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.pinned.outputs.rust }}
+        run: python3 scripts/check_program_exercises.py --require
+      # Every rust and go block in the language tracks' lessons (and quiz
+      # questions) compiles natively with the pinned Rust and Go, or fails
+      # when marked `fails`, against solutions/examples/{rust,go}
+      # (content/LANGUAGE_GUIDE.md, "Code blocks"); --require makes another
+      # version an error. Its cache holds the checker's own CARGO_HOME, Go module and
+      # build caches and generated projects: valid for these compilers, warm
+      # for these lockfiles, and saved again when the lessons change. On a
+      # miss the first run fetches from crates.io and proxy.golang.org.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/code-blocks
+          key: code-blocks-${{ steps.toolchains.outputs.key }}-${{ hashFiles('solutions/examples/rust/Cargo.lock', 'solutions/examples/go/go.sum') }}-${{ hashFiles('content/tracks/16-rust/**', 'content/tracks/17-go/**', 'solutions/examples/**') }}
+          restore-keys: |
+            code-blocks-${{ steps.toolchains.outputs.key }}-${{ hashFiles('solutions/examples/rust/Cargo.lock', 'solutions/examples/go/go.sum') }}-
+            code-blocks-${{ steps.toolchains.outputs.key }}-
+      - name: Lesson code blocks (rust, go)
+        env:
+          # Outside target/, which rust-cache manages.
+          CODE_BLOCKS_CACHE: ${{ runner.temp }}/code-blocks
+          CODE_BLOCKS_REQUIRE: "1"
+        run: |
+          python3 scripts/check_code_blocks.py --require
+          python3 -m unittest discover -s scripts/tests
       - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
         with:
           tool: cargo-audit
       - name: Audit Rust dependencies (RustSec)
         run: cargo audit
+      # The blessed crates learners' code links against (built into the
+      # builder's image). Run from the root so .cargo/audit.toml applies.
+      - name: Audit the builder's blessed crates (RustSec)
+        run: cargo audit --file crates/builder/toolchain/rust/Cargo.lock
+      # The crates lesson code blocks compile against (scripts/check_code_blocks.py).
+      - name: Audit the lesson examples' crates (RustSec)
+        run: cargo audit --file solutions/examples/rust/Cargo.lock
 
   problems:
     name: Practice problems and quizzes
@@ -119,10 +220,13 @@ jobs:
       - run: pnpm build
 
   image:
-    # The end-to-end suite runs against the image that ships: release build,
+    # The end-to-end suite runs against the images that ship: release build,
     # embedded SPA and content, distroless runtime, APP_ENV=production (JSON
-    # logs, secure cookies, strict content). A debug build would miss
-    # anything that only differs there.
+    # logs, secure cookies, strict content), and the build service that
+    # compiles learners' Rust and Go (ops/builder/Dockerfile). A debug build
+    # would miss anything that only differs there.
+    # The name is a required status check in main's branch protection: renaming it
+    # blocks every pull request until the rule is changed to match.
     name: Production image (build, end-to-end, graceful stop)
     runs-on: ubuntu-latest
     needs: [rust, web]
@@ -148,6 +252,47 @@ jobs:
           build-args: RAILWAY_GIT_COMMIT_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The build service. Its own cache scope, so the two images do not
+      # evict each other's layers; most of it (the toolchains, the prepared
+      # workspace) changes only with the pinned versions.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ops/builder/Dockerfile
+          push: false
+          load: true
+          tags: ascend-builder:ci
+          cache-from: type=gha,scope=builder
+          cache-to: type=gha,mode=max,scope=builder
+      - name: Start the build service
+        # On the host network too, on 8081; the app reaches it at
+        # localhost:8081 exactly as the checks below do. A fresh token per run.
+        run: |
+          BUILDER_TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::$BUILDER_TOKEN"
+          echo "BUILDER_TOKEN=$BUILDER_TOKEN" >> "$GITHUB_ENV"
+          docker run -d --name builder --network host -e PORT=8081 -e BUILDER_TOKEN="$BUILDER_TOKEN" ascend-builder:ci
+          for _ in $(seq 1 30); do
+            curl -sf localhost:8081/healthz && exit 0
+            sleep 1
+          done
+          docker logs builder; exit 1
+      - name: The build service compiles Rust and Go, and only with the token
+        run: |
+          build() { # language, source, tests
+            jq -n --arg l "$1" --arg s "$2" --arg t "$3" '{language: $l, source: $s, tests: $t}' |
+              curl -sS -X POST localhost:8081/build -H "Authorization: Bearer $BUILDER_TOKEN" \
+                -H 'content-type: application/json' --data-binary @- -o "$1.json" -w "$1: HTTP %{http_code}, %{time_total} s\n"
+            jq -e '.wasm != null and (.diagnostics | map(select(.severity == "error")) | length == 0)' "$1.json" >/dev/null ||
+              { jq '.diagnostics' "$1.json"; exit 1; }
+            echo "$1: $(jq -r '.wasm | length' "$1.json") base64 bytes of wasm, built in $(jq .elapsed_ms "$1.json") ms"
+          }
+          build rust $'pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n' \
+            $'use exercise::*;\n\n#[test]\nfn adds() {\n    assert_eq!(add(2, 3), 5);\n}\n'
+          build go $'package exercise\n\nfunc Add(a, b int) int { return a + b }\n' \
+            $'package exercise\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal("want 5")\n\t}\n}\n'
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8081/build -H 'content-type: application/json' -d '{}')
+          echo "without the token: HTTP $code"; test "$code" = 401
       - name: Start the image
         # Host networking reaches the Postgres service on localhost. Chromium
         # treats http://localhost as secure, so production's Secure cookies work.
@@ -155,6 +300,7 @@ jobs:
           docker run -d --name ascend --network host \
             -e DATABASE_URL=postgres://ascend:ascend@localhost:5432/ascend_e2e \
             -e PUBLIC_ORIGIN=http://localhost:8080 -e COOKIE_SECURE=true \
+            -e BUILDER_URL=http://localhost:8081 -e BUILDER_TOKEN \
             ascend:ci
           for i in $(seq 1 60); do
             if ready=$(curl -sf localhost:8080/api/readyz); then
@@ -180,6 +326,12 @@ jobs:
         working-directory: web
       - run: npx playwright test e2e/smoke.spec.ts
         working-directory: web
+      # ---- Rust and Go through the shipped images ----
+      # Sign in, enrol in the Rust track, see a compile error, solve a Rust
+      # and a Go exercise in the editor, and see tests pass while a check
+      # fails, all compiled by the builder container started above.
+      - run: npx playwright test e2e/languages.spec.ts
+        working-directory: web
       - name: Stops gracefully on SIGTERM
         # The binary is PID 1 in a distroless image, so it must handle SIGTERM
         # itself: exit 0 well inside the grace period, having logged the drain.
@@ -191,8 +343,17 @@ jobs:
           echo "exit code $code after ${took}s"
           docker logs ascend 2>&1 | tail -5
           test "$code" = 0 && test "$took" -lt 25 && docker logs ascend 2>&1 | grep -q "shutdown complete"
+      - name: The build service stops gracefully on SIGTERM
+        run: |
+          docker stop -t 30 builder
+          code=$(docker inspect -f '{{.State.ExitCode}}' builder)
+          echo "builder exit code $code"
+          docker logs builder 2>&1 | tail -3
+          test "$code" = 0
       - if: failure()
-        run: docker logs ascend > server.log 2>&1 || true
+        run: |
+          docker logs ascend > server.log 2>&1 || true
+          docker logs builder > builder.log 2>&1 || true
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -201,3 +362,4 @@ jobs:
             web/playwright-report
             web/test-results
             server.log
+            builder.log
