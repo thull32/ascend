@@ -42,5 +42,7 @@ async fn features(State(state): State<AppState>) -> Json<serde_json::Value> {
         "contact": state.config.contact_email,
         "signups": state.config.signups,
         "audio": state.audio.enabled(),
+        // Rust and Go exercises need a builder and a grader.
+        "compiled_exercises": state.submissions.compiled_exercises(),
     }))
 }

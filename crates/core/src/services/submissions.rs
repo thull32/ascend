@@ -3,12 +3,15 @@ use std::time::Duration;
 
 use ascend_grader::{Expected, GradeError, Grader, Job, Language, Outcome};
 
+use super::building::BuildBackend;
 use super::grading::GradingBackend;
+use super::programs::{self, Check};
 use chrono::Utc;
 use sea_orm::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::content::blocks::program_language;
 use crate::content::{Curriculum, Lesson, Problem, TestCase};
 use crate::entities::prelude::*;
 use crate::entities::submissions;
@@ -40,6 +43,12 @@ pub struct TestVerdict {
     pub passed: bool,
     pub error: Option<String>,
     pub ms: Option<f64>,
+    /// Rust/Go: the test function's name. Absent for the function form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Rust/Go: what the test printed (the panic message, `t.Errorf` lines).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,6 +57,10 @@ pub struct GradedSubmission {
     pub submission: submissions::Model,
     pub compile_error: Option<String>,
     pub tests: Vec<TestVerdict>,
+    /// Rust/Go: what the compiler and linters said; empty otherwise.
+    pub diagnostics: Vec<ascend_builder::Diagnostic>,
+    /// Rust/Go: `lint`, and `forbid` when the exercise has rules; empty otherwise.
+    pub checks: Vec<Check>,
 }
 
 #[derive(Clone)]
@@ -55,6 +68,8 @@ pub struct SubmissionService {
     db: DatabaseConnection,
     curriculum: Arc<Curriculum>,
     grader: Option<GradingBackend>,
+    /// Compiles Rust and Go; without it those exercises are unavailable.
+    builder: Option<BuildBackend>,
 }
 
 const MAX_CODE_BYTES: usize = 64 * 1024;
@@ -68,7 +83,20 @@ struct Target<'a> {
 
 impl SubmissionService {
     pub fn new(db: DatabaseConnection, curriculum: Arc<Curriculum>, grader: Option<GradingBackend>) -> Self {
-        Self { db, curriculum, grader }
+        Self { db, curriculum, grader, builder: None }
+    }
+
+    /// Where Rust and Go submissions are compiled (none: those exercises are
+    /// unavailable on this server).
+    pub fn with_builder(mut self, builder: Option<BuildBackend>) -> Self {
+        self.builder = builder;
+        self
+    }
+
+    /// Whether Rust and Go exercises can be graded here: they need both a
+    /// builder and a grader.
+    pub fn compiled_exercises(&self) -> bool {
+        self.builder.is_some() && self.grader.is_some()
     }
 
     /// The in-process grader, when grading is not delegated to the service.
@@ -109,6 +137,9 @@ impl SubmissionService {
     pub async fn record(&self, user_id: Uuid, input: SubmissionInput) -> AppResult<GradedSubmission> {
         if input.code.len() > MAX_CODE_BYTES || input.compiled.as_ref().is_some_and(|c| c.len() > 2 * MAX_CODE_BYTES) {
             return Err(AppError::validation("code exceeds 64 KiB"));
+        }
+        if program_language(&input.language).is_some() {
+            return self.record_program(user_id, input).await;
         }
         let (language, runnable) = match input.language.as_str() {
             "python" => (Language::Python, input.code.clone()),
@@ -189,7 +220,65 @@ impl SubmissionService {
         };
         let saved = model.insert(&self.db).await?;
         super::activity::record(&self.db, user_id).await?;
-        Ok(GradedSubmission { submission: saved, compile_error: outcome.compile_error, tests })
+        Ok(GradedSubmission {
+            submission: saved,
+            compile_error: outcome.compile_error,
+            tests,
+            diagnostics: vec![],
+            checks: vec![],
+        })
+    }
+
+    /// A Rust or Go submission: built, run and checked (see [`programs`]).
+    /// Only exercises offer these languages.
+    async fn record_program(&self, user_id: Uuid, input: SubmissionInput) -> AppResult<GradedSubmission> {
+        let problem = (input.target_kind == "problem").then(|| self.curriculum.problem(&input.target_slug)).flatten();
+        let lesson = (input.target_kind == "exercise")
+            .then(|| input.target_slug.split_once('#').and_then(|(l, _)| self.curriculum.lesson(l)))
+            .flatten();
+        // The same unknown-target and not-offered errors as any language.
+        self.target(&input.target_kind, &input.target_slug, &input.language, &problem, &lesson)?;
+        let exercise = input
+            .target_slug
+            .split_once('#')
+            .and_then(|(_, id)| lesson.as_ref()?.exercises.iter().find(|e| e.id == id))
+            .filter(|_| input.target_kind == "exercise")
+            .ok_or_else(|| {
+                AppError::validation(format!("{} is not offered for this {}", input.language, input.target_kind))
+            })?;
+        let builder = self.builder.as_ref().ok_or_else(|| AppError::Unavailable {
+            message: "Rust and Go exercises are not available on this server.".into(),
+            retry_after_secs: None,
+        })?;
+        let grader = self.grader.as_ref().ok_or_else(|| AppError::Unavailable {
+            message: "code grading is not set up on this server".into(),
+            retry_after_secs: None,
+        })?;
+        let verdict = programs::grade(builder, grader, exercise, &input.language, &input.code).await?;
+
+        let model = submissions::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            user_id: Set(user_id),
+            target_kind: Set(input.target_kind),
+            target_slug: Set(input.target_slug),
+            language: Set(input.language),
+            code: Set(input.code),
+            passed: Set(verdict.passed()),
+            passed_count: Set(i16::try_from(verdict.passed_count()).unwrap_or(i16::MAX)),
+            total_count: Set(i16::try_from(verdict.total_count()).unwrap_or(i16::MAX)),
+            runtime_ms: Set(verdict.runtime_ms),
+            results: Set(verdict.results_json()),
+            created_at: Set(Utc::now()),
+        };
+        let saved = model.insert(&self.db).await?;
+        super::activity::record(&self.db, user_id).await?;
+        Ok(GradedSubmission {
+            submission: saved,
+            compile_error: verdict.compile_error,
+            tests: verdict.tests,
+            diagnostics: verdict.diagnostics,
+            checks: verdict.checks,
+        })
     }
 
     pub async fn list_for_target(
@@ -226,7 +315,14 @@ pub(crate) fn verdicts(tests: &[TestCase], outcome: &Outcome) -> Vec<TestVerdict
         .enumerate()
         .map(|(index, _test)| {
             if let Some(e) = &outcome.compile_error {
-                return TestVerdict { index, passed: false, error: Some(e.clone()), ms: None };
+                return TestVerdict {
+                    index,
+                    passed: false,
+                    error: Some(e.clone()),
+                    ms: None,
+                    name: None,
+                    output: None,
+                };
             }
             match outcome.cases.get(index).and_then(Option::as_ref) {
                 Some(run) => TestVerdict {
@@ -234,6 +330,8 @@ pub(crate) fn verdicts(tests: &[TestCase], outcome: &Outcome) -> Vec<TestVerdict
                     passed: outcome.passed.get(index).copied().unwrap_or(false),
                     error: run.error.clone(),
                     ms: Some(run.ms),
+                    name: None,
+                    output: None,
                 },
                 None => TestVerdict {
                     index,
@@ -243,6 +341,8 @@ pub(crate) fn verdicts(tests: &[TestCase], outcome: &Outcome) -> Vec<TestVerdict
                         |s| s.message(outcome.budget),
                     )),
                     ms: None,
+                    name: None,
+                    output: None,
                 },
             }
         })

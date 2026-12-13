@@ -62,6 +62,7 @@ fn config(url: &str) -> Config {
         client_ip_header: Some("x-test-client-ip".into()),
         grader_dir: grader_dir(),
         grader_slots: None,
+        builder: Default::default(),
         grader_url: None,
         grader_token: None,
         pwned_passwords_url: None,
@@ -2355,4 +2356,207 @@ async fn elective_tracks_stay_off_the_roadmap_until_a_learner_enrols() {
         .await;
     assert_eq!(gone.status, StatusCode::OK, "{:?}", gone.body);
     assert_eq!(count(&app, rows, id).await, 0);
+}
+
+/// One builder for every test that compiles Rust or Go. Absent workspace
+/// (`make builder`) skips those tests locally; CI sets BUILDER_REQUIRED.
+fn builder() -> Option<ascend_builder::Builder> {
+    static BUILDER: std::sync::OnceLock<Option<ascend_builder::Builder>> = std::sync::OnceLock::new();
+    BUILDER
+        .get_or_init(|| {
+            let dir = std::env::var("BUILDER_DIR")
+                .map(Into::into)
+                .unwrap_or_else(|_| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtimes/builder"));
+            match ascend_builder::Builder::load(&dir, ascend_builder::Options::default()) {
+                Ok(b) => Some(b),
+                Err(e) if std::env::var_os("BUILDER_REQUIRED").is_none() => {
+                    eprintln!("builder unavailable ({e}); Rust and Go tests skip");
+                    None
+                }
+                Err(e) => panic!("{e}"),
+            }
+        })
+        .clone()
+}
+
+/// The test app with the local builder, when there is one and a grader.
+async fn program_app() -> Option<TestApp> {
+    let app = test_app().await?;
+    let (Some(_), Some(b)) = (grader(), builder()) else { return None };
+    let state = app.state.clone().with_builder(Some(ascend_core::services::building::BuildBackend::Local(b)));
+    Some(TestApp { router: app::build(state.clone()), state, ..app })
+}
+
+const RUST_EXERCISE: &str = "lang/syntax/loops#rust-add";
+const GO_EXERCISE: &str = "lang/syntax/loops#go-add";
+
+fn check<'a>(body: &'a Value, id: &str) -> &'a Value {
+    body["checks"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap_or(&Value::Null)
+}
+
+#[tokio::test]
+async fn program_exercises_are_built_run_and_checked() {
+    let Some(app) = program_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let submit = |target: &str, language: &str, code: &str| {
+        let body = json!({"target_kind": "exercise", "target_slug": target, "language": language, "code": code});
+        app.call("POST", "/api/submissions", Some(body), Some(&cookie), true)
+    };
+    let features = app.call("GET", "/api/features", None, None, false).await;
+    assert_eq!(features.body["compiled_exercises"], true);
+
+    // The lesson carries the program form's public fields.
+    let lesson = app.call("GET", "/api/lessons/lang/syntax/loops", None, None, false).await;
+    let rust = lesson.body["exercises"].as_array().unwrap().iter().find(|e| e["id"] == "rust-add").unwrap();
+    assert_eq!(rust["test_names"], json!({"rust": ["adds_small_numbers", "adds_negatives"]}));
+    assert_eq!((rust["entry"].as_str(), rust["tests"].as_array().map(Vec::len)), (Some(""), Some(0)));
+
+    // Passing: 2 tests + lint + forbid, recorded as solved.
+    let pass = submit(RUST_EXERCISE, "rust", "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n").await;
+    assert_eq!(pass.status, StatusCode::OK, "{:?}", pass.body);
+    assert_eq!(
+        (pass.body["passed"].as_bool(), pass.body["passed_count"].as_u64()),
+        (Some(true), Some(4)),
+        "{:?}",
+        pass.body
+    );
+    assert_eq!(pass.body["total_count"], 4);
+    assert_eq!(pass.body["language"], "rust");
+    assert_eq!(pass.body["target_slug"], RUST_EXERCISE);
+    assert_eq!(pass.body["compile_error"], Value::Null);
+    let names: Vec<&str> = pass.body["tests"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["adds_small_numbers", "adds_negatives"]);
+    assert_eq!(check(&pass.body, "lint")["passed"], true);
+    assert_eq!(check(&pass.body, "forbid")["passed"], true);
+    assert_eq!(pass.body["results"].as_array().unwrap().len(), 4, "tests and checks are stored");
+    let attempts =
+        app.call("GET", "/api/submissions/lang%2Fsyntax%2Floops%23rust-add", None, Some(&cookie), false).await;
+    assert_eq!(attempts.body[0]["passed"], true);
+
+    // Compile error: every test and the lint check fail; forbid is still judged.
+    let broken = submit(RUST_EXERCISE, "rust", "pub fn add(a: i32, b: i32) -> i32 {\n    a + \"x\"\n}\n").await;
+    assert_eq!(broken.status, StatusCode::OK);
+    assert_eq!((broken.body["passed"].as_bool(), broken.body["passed_count"].as_u64()), (Some(false), Some(1)));
+    assert!(broken.body["compile_error"].as_str().unwrap().contains("E0277"), "{:?}", broken.body);
+    assert!(broken.body["tests"].as_array().unwrap().iter().all(|t| t["passed"] == false));
+    assert_eq!(check(&broken.body, "lint")["passed"], false);
+    assert_eq!(check(&broken.body, "forbid")["passed"], true);
+    let d = &broken.body["diagnostics"][0];
+    assert_eq!(
+        (d["severity"].as_str(), d["file"].as_str(), d["line"].as_u64()),
+        (Some("error"), Some("source"), Some(2))
+    );
+
+    // A failing test says why, with what the code printed.
+    let wrong = submit(
+        RUST_EXERCISE,
+        "rust",
+        "pub fn add(a: i32, b: i32) -> i32 {\n    println!(\"adding {a} and {b}\");\n    a - b\n}\n",
+    )
+    .await;
+    assert_eq!((wrong.body["passed"].as_bool(), wrong.body["passed_count"].as_u64()), (Some(false), Some(2)));
+    let first = &wrong.body["tests"][0];
+    assert_eq!(first["passed"], false);
+    let output = first["output"].as_str().unwrap();
+    assert!(output.contains("adding 1 and 2") && output.contains("left: -1"), "{output}");
+
+    // Tests green, a warning in the learner's file: the lint check fails.
+    let lint =
+        submit(RUST_EXERCISE, "rust", "pub fn add(a: i32, b: i32) -> i32 {\n    let unused = 1;\n    a + b\n}\n").await;
+    assert_eq!((lint.body["passed"].as_bool(), lint.body["passed_count"].as_u64()), (Some(false), Some(3)));
+    assert!(lint.body["tests"].as_array().unwrap().iter().all(|t| t["passed"] == true), "{:?}", lint.body);
+    assert_eq!(check(&lint.body, "lint")["passed"], false);
+    assert!(lint.body["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "unused_variables"));
+
+    // Tests green, no warnings, a forbid rule matched (a comment does not count).
+    let forbid = submit(
+        RUST_EXERCISE,
+        "rust",
+        "// not .wrapping_add( in a comment\npub fn add(a: i32, b: i32) -> i32 {\n    a.wrapping_add(b)\n}\n",
+    )
+    .await;
+    assert_eq!((forbid.body["passed"].as_bool(), forbid.body["passed_count"].as_u64()), (Some(false), Some(3)));
+    assert_eq!(check(&forbid.body, "lint")["passed"], true, "{:?}", forbid.body);
+    let message = check(&forbid.body, "forbid")["message"].as_str().unwrap();
+    assert_eq!(message, "Line 3: Use the `+` operator: this exercise is about plain addition.");
+
+    // Go: no forbid rules, so 2 tests + lint.
+    let go_pass = submit(GO_EXERCISE, "go", "package exercise\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n").await;
+    assert_eq!(go_pass.status, StatusCode::OK, "{:?}", go_pass.body);
+    assert_eq!((go_pass.body["passed"].as_bool(), go_pass.body["total_count"].as_u64()), (Some(true), Some(3)));
+    assert!(check(&go_pass.body, "forbid").is_null());
+    let go_fail = submit(GO_EXERCISE, "go", "package exercise\n\nfunc Add(a, b int) int {\n\treturn a - b\n}\n").await;
+    assert_eq!((go_fail.body["passed"].as_bool(), go_fail.body["passed_count"].as_u64()), (Some(false), Some(1)));
+    let output = go_fail.body["tests"][0]["output"].as_str().unwrap();
+    assert!(output.contains("Add(1, 2) = -1, want 3"), "{output}");
+    let go_vet = submit(
+        GO_EXERCISE,
+        "go",
+        "package exercise\n\nimport \"fmt\"\n\nfunc Add(a, b int) int {\n\t_ = fmt.Sprintf(\"%d\", \"x\")\n\treturn a + b\n}\n",
+    )
+    .await;
+    assert_eq!((go_vet.body["passed"].as_bool(), go_vet.body["passed_count"].as_u64()), (Some(false), Some(2)));
+    assert_eq!(check(&go_vet.body, "lint")["passed"], false, "{:?}", go_vet.body);
+
+    // The solved exercise counts once, with the right language.
+    let solved =
+        "SELECT count(*)::bigint AS n FROM submissions WHERE user_id = $1 AND passed AND language IN ('rust', 'go')";
+    assert_eq!(count(&app, solved, user_id(&app, &cookie).await).await, 2);
+}
+
+#[tokio::test]
+async fn program_languages_are_refused_where_they_are_not_offered() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let submit = |kind: &str, target: &str, language: &str| {
+        let body = json!({"target_kind": kind, "target_slug": target, "language": language, "code": "x"});
+        app.call("POST", "/api/submissions", Some(body), Some(&cookie), true)
+    };
+    for (kind, target, language, status, why) in [
+        ("problem", "add-two", "rust", StatusCode::UNPROCESSABLE_ENTITY, "rust is not offered for this problem"),
+        ("exercise", RUST_EXERCISE, "go", StatusCode::UNPROCESSABLE_ENTITY, "go is not offered for this exercise"),
+        (
+            "exercise",
+            RUST_EXERCISE,
+            "python",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "python is not offered for this exercise",
+        ),
+        ("exercise", "basics/intro/hello#add", "rust", StatusCode::UNPROCESSABLE_ENTITY, "rust is not offered"),
+        ("exercise", "lang/syntax/loops#nope", "rust", StatusCode::NOT_FOUND, "exercise not found"),
+    ] {
+        let r = submit(kind, target, language).await;
+        assert_eq!(r.status, status, "{why}: {:?}", r.body);
+        assert!(r.body["message"].as_str().unwrap_or("").contains(why), "{why}: {:?}", r.body);
+    }
+
+    // Without a builder the exercise says so, with no retry hint.
+    let features = app.call("GET", "/api/features", None, None, false).await;
+    assert_eq!(features.body["compiled_exercises"], false);
+    let r = submit("exercise", RUST_EXERCISE, "rust").await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{:?}", r.body);
+    assert_eq!(r.body["message"], "Rust and Go exercises are not available on this server.");
+    assert!(r.headers.get(header::RETRY_AFTER).is_none());
+    let rows = "SELECT count(*)::bigint AS n FROM submissions WHERE user_id = $1";
+    assert_eq!(count(&app, rows, user_id(&app, &cookie).await).await, 0, "nothing is recorded");
+}
+
+#[tokio::test]
+async fn function_exercise_replies_are_unchanged() {
+    let Some(app) = test_app().await else { return };
+    if grader().is_none() {
+        return;
+    }
+    let (cookie, _) = app.register().await;
+    let body = json!({"target_kind": "exercise", "target_slug": "basics/intro/hello#add", "language": "python",
+        "code": "def add(a, b):\n    return a + b\n"});
+    let r = app.call("POST", "/api/submissions", Some(body), Some(&cookie), true).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!((r.body["passed_count"].as_u64(), r.body["total_count"].as_u64()), (Some(2), Some(2)));
+    assert_eq!((&r.body["diagnostics"], &r.body["checks"]), (&json!([]), &json!([])));
+    for t in r.body["tests"].as_array().unwrap() {
+        let keys: Vec<&str> = t.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["index", "passed", "error", "ms"]);
+    }
+    assert_eq!(r.body["results"][0], json!({"i": 0, "p": true, "e": null}));
 }

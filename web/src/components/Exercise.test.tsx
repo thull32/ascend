@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   user: { current: null as null | { id: string; preferred_language: string } },
   runTests: vi.fn(),
   warmRunner: vi.fn(),
+  /** `/api/features`: whether this server can compile Rust and Go. */
+  compiled: { current: true as boolean | undefined },
 }));
 
 vi.mock("../lib/api", async (orig) => {
@@ -23,7 +25,10 @@ vi.mock("../lib/api", async (orig) => {
   return { ...actual, api: { ...actual.api, post: mocks.post, get: mocks.get } };
 });
 vi.mock("../lib/auth", () => ({ useAuth: () => ({ user: mocks.user.current }) }));
-vi.mock("../lib/queries", () => ({ useInvalidateProgress: () => () => {} }));
+vi.mock("../lib/queries", () => ({
+  useInvalidateProgress: () => () => {},
+  useFeatures: () => ({ data: mocks.compiled.current === undefined ? undefined : { compiled_exercises: mocks.compiled.current } }),
+}));
 vi.mock("./CoachDock", () => ({ useCoachDock: () => ({ open: vi.fn() }) }));
 vi.mock("../runner", () => ({
   runTests: mocks.runTests,
@@ -140,6 +145,7 @@ beforeEach(() => {
   mocks.runTests.mockReset();
   mocks.warmRunner.mockReset();
   mocks.user.current = { id: "u1", preferred_language: "python" };
+  mocks.compiled.current = true;
 });
 afterEach(cleanup);
 
@@ -290,6 +296,24 @@ describe("Rust exercise (server-run)", () => {
     expect(viewIn(sourcePanel()).state.doc.toString()).toBe(RUST_STARTER);
     expect(screen.queryByTestId("past-attempts")).toBeNull();
     expect(mocks.post).not.toHaveBeenCalled();
+  });
+
+  it("says before any code is written when the server cannot compile Rust and Go", async () => {
+    mocks.compiled.current = false;
+    renderExercise(rustSpec());
+    const notice = screen.getByTestId("compiled-unavailable");
+    expect(notice.textContent).toContain("Rust exercises cannot be run on this server");
+    expect((screen.getByTestId("run-tests") as HTMLButtonElement).disabled).toBe(true);
+    // The editor and the tests stay.
+    expect(viewIn(sourcePanel()).state.doc.toString()).toBe(RUST_STARTER);
+    expect(screen.getByTestId("test-file-tab")).toBeTruthy();
+    expect(screen.queryByTestId("sign-in-to-run")).toBeNull();
+    // Until the features are known, nothing is claimed.
+    cleanup();
+    mocks.compiled.current = undefined;
+    renderExercise(rustSpec());
+    expect(screen.queryByTestId("compiled-unavailable")).toBeNull();
+    expect((screen.getByTestId("run-tests") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("shows the server's message on 503", async () => {
