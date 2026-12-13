@@ -199,6 +199,37 @@ async fn an_infinite_loop_stops_at_the_budget_and_keeps_earlier_results() {
 }
 
 #[tokio::test]
+async fn a_sleeping_run_is_abandoned_at_its_budget_and_frees_its_slot() {
+    // A sleep is a host call, which epoch interruption cannot stop; the
+    // run's wall-clock deadline does. One slot, so a run held past its budget
+    // would make the next one wait (and, past the queue timeout, refuse).
+    let Some(g) = grader_with(Options { slots: 1, ..Options::default() }) else { return };
+    let mut j = job(Language::Python, "import time\ndef f(x):\n    time.sleep(x)\n    return x\n", "f", vec![]);
+    j.cases = vec![vec![json!(0)], vec![json!(3600)], vec![json!(0)]];
+    j.time_limit = Duration::from_millis(200);
+    let o = g.run(j).await.unwrap();
+    assert_eq!(o.stopped, Some(Stop::TimeLimit), "{o:?}");
+    assert_eq!(actuals(&o), vec![json!(0), json!("<none>"), json!("<none>")]);
+    assert!(o.elapsed >= o.budget && o.elapsed < o.budget + Duration::from_millis(500), "{:?}", o.elapsed);
+    assert_eq!(g.slots(), (0, 1));
+
+    // Learner JavaScript can reach QuickJS's `os` module through a dynamic
+    // import, and sleep in it or in its event loop's timers. Promise jobs run
+    // only after the harness has reported every case, so the result stands
+    // (as for a busy loop there); the run still ends at its budget.
+    for code in [
+        "function f() { import('qjs:os').then((os) => os.sleep(3600000)); return 1; }",
+        "function f() { import('qjs:os').then((os) => os.setTimeout(() => {}, 3600000)); return 1; }",
+    ] {
+        let o = g.run(job(Language::JavaScript, code, "f", vec![json!([])])).await.unwrap();
+        assert_eq!(actuals(&o), vec![json!(1)], "{code}");
+        assert_eq!(o.stopped, None, "{code}");
+        assert!(o.elapsed >= o.budget && o.elapsed < o.budget + Duration::from_millis(500), "{code}: {:?}", o.elapsed);
+        assert_eq!(g.slots(), (0, 1));
+    }
+}
+
+#[tokio::test]
 async fn memory_is_capped() {
     let Some(g) = grader_with(Options { memory_limit: 64 << 20, ..Options::default() }) else { return };
     for (lang, code) in [

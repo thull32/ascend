@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::Semaphore;
-use wasmtime::{Config, Engine, InstancePre, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap};
+use wasmtime::{Config, Engine, InstancePre, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap, TypedFunc};
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::{FsPerms, I32Exit, WasiCtxBuilder};
@@ -76,14 +76,17 @@ pub struct Grader {
     pub(crate) inner: Arc<Inner>,
 }
 
+/// The interpreters' engine. Its configuration is part of what makes a
+/// precompiled `.cwasm` loadable (see [`load_precompiled`]): changing it
+/// means preparing the runtimes again (`--prepare-grader`).
 fn engine() -> Result<Engine, GradeError> {
     let mut config = Config::new();
     config.epoch_interruption(true);
     // Room for recursive solutions: CPython and QuickJS recurse in C for
     // each call in the learner's code.
     config.max_wasm_stack(8 << 20);
-    // WASI support builds the engine with async enabled, which requires the
-    // (unused) async stack to be at least as large.
+    // Runs call into the guest asynchronously, on a fiber stack of this size;
+    // it must be larger than the wasm stack, with room for host frames.
     config.async_stack_size(9 << 20);
     Engine::new(&config).map_err(internal)
 }
@@ -105,8 +108,11 @@ impl Grader {
             return Err(GradeError::Missing(dir.to_path_buf()));
         }
         let engine = engine()?;
+        // The async WASI calls: a guest asleep in one (`time.sleep`, a
+        // QuickJS timer) yields to the run's wall-clock deadline (see
+        // [`call_start`]). The engine's configuration is the same either way.
         let mut linker: Linker<Host> = Linker::new(&engine);
-        p1::add_to_linker_sync(&mut linker, |h: &mut Host| &mut h.wasi).map_err(internal)?;
+        p1::add_to_linker_async(&mut linker, |h: &mut Host| &mut h.wasi).map_err(internal)?;
         let compile = |path: &Path| -> Result<InstancePre<Host>, GradeError> {
             let module = match load_precompiled(&engine, path) {
                 Some(module) => module,
@@ -153,7 +159,7 @@ impl Grader {
             .map_err(|_| GradeError::Busy)?
             .map_err(internal)?;
         let inner = self.inner.clone();
-        let outcome = on_own_thread(move || run_blocking(&inner, &job)).await;
+        let outcome = on_own_thread(move || current_thread()?.block_on(run_job(&inner, &job))).await;
         drop(permit);
         outcome
     }
@@ -170,8 +176,35 @@ impl Grader {
     /// (compare.js in QuickJS), as grading does. For tests and tools.
     pub async fn compare(&self, items: Vec<(Value, Value, bool)>) -> Result<Vec<bool>, GradeError> {
         let inner = self.inner.clone();
-        on_own_thread(move || compare_blocking(&inner, items)).await
+        on_own_thread(move || current_thread()?.block_on(compare(&inner, items))).await
     }
+}
+
+/// The runtime a run's thread drives the guest with. The guest runs on a
+/// fiber polled by this thread; the runtime is only there for WASI's async
+/// calls and the wall-clock deadline.
+pub(crate) fn current_thread() -> Result<tokio::runtime::Runtime, GradeError> {
+    tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(internal)
+}
+
+/// Epoch ticks for a time limit.
+pub(crate) fn ticks(limit: Duration) -> u64 {
+    (limit.as_millis() / TICK.as_millis()).max(1) as u64
+}
+
+/// Runs `_start` with `limit` as both the epoch deadline and, a few ticks
+/// later, a wall-clock one. Epoch interruption stops a guest that is
+/// computing; a guest asleep in a host call (`time.sleep`, a timer) is in
+/// host code, out of the epoch's reach, and the wall clock abandons it
+/// instead. `None`: the wall-clock deadline passed.
+pub(crate) async fn call_start(
+    store: &mut Store<Host>,
+    start: TypedFunc<(), ()>,
+    limit: Duration,
+) -> Option<wasmtime::Result<()>> {
+    store.set_epoch_deadline(ticks(limit));
+    store.epoch_deadline_trap();
+    tokio::time::timeout(limit + 3 * TICK, start.call_async(store, ())).await.ok()
 }
 
 /// Guest code runs on the calling thread's native stack, so a thread must
@@ -194,7 +227,7 @@ pub(crate) async fn on_own_thread<T: Send + 'static>(
     rx.await.map_err(|_| GradeError::Internal("grading thread panicked".into()))?
 }
 
-fn run_blocking(inner: &Inner, job: &Job) -> Result<Outcome, GradeError> {
+async fn run_job(inner: &Inner, job: &Job) -> Result<Outcome, GradeError> {
     let input = serde_json::to_vec(&serde_json::json!({"code": job.code, "entry": job.entry, "cases": job.cases}))
         .map_err(internal)?;
     let stdout = MemoryOutputPipe::new(STDOUT_CAP);
@@ -219,19 +252,20 @@ fn run_blocking(inner: &Inner, job: &Job) -> Result<Outcome, GradeError> {
     store.limiter(|h| &mut h.limits);
     let cases = u32::try_from(job.cases.len().max(1)).unwrap_or(u32::MAX);
     let budget = job.time_limit.saturating_mul(cases) + startup;
-    store.set_epoch_deadline((budget.as_millis() / TICK.as_millis()).max(1) as u64);
-    store.epoch_deadline_trap();
 
     let started = Instant::now();
-    let instance = pre.instantiate(&mut store).map_err(internal)?;
+    let instance = pre.instantiate_async(&mut store).await.map_err(internal)?;
     let main = instance.get_typed_func::<(), ()>(&mut store, "_start").map_err(internal)?;
-    let result = main.call(&mut store, ());
+    let result = call_start(&mut store, main, budget).await;
     let elapsed = started.elapsed();
+    drop(store);
 
     let stopped = match &result {
-        Ok(()) => None,
-        Err(e) if e.downcast_ref::<I32Exit>().is_some_and(|x| x.0 == 0) => None,
-        Err(e) => Some(match e.downcast_ref::<Trap>() {
+        // Asleep in a host call at the deadline.
+        None => Some(Stop::TimeLimit),
+        Some(Ok(())) => None,
+        Some(Err(e)) if e.downcast_ref::<I32Exit>().is_some_and(|x| x.0 == 0) => None,
+        Some(Err(e)) => Some(match e.downcast_ref::<Trap>() {
             Some(Trap::Interrupt) => Stop::TimeLimit,
             Some(Trap::StackOverflow) => Stop::StackOverflow,
             _ => Stop::Crashed(tail(&stderr.contents())),
@@ -260,7 +294,7 @@ fn run_blocking(inner: &Inner, job: &Job) -> Result<Outcome, GradeError> {
         .collect();
     let mut passed = vec![false; job.cases.len()];
     if !items.is_empty() {
-        let verdicts = compare_blocking(inner, items.iter().map(|(_, e, a, o)| (e.clone(), a.clone(), *o)).collect())?;
+        let verdicts = compare(inner, items.iter().map(|(_, e, a, o)| (e.clone(), a.clone(), *o)).collect()).await?;
         for ((i, ..), ok) in items.iter().zip(verdicts) {
             passed[*i] = ok;
         }
@@ -275,8 +309,10 @@ fn run_blocking(inner: &Inner, job: &Job) -> Result<Outcome, GradeError> {
     })
 }
 
-/// Runs compare.js over `(expected, actual, any_order)` triples.
-fn compare_blocking(inner: &Inner, items: Vec<(Value, Value, bool)>) -> Result<Vec<bool>, GradeError> {
+/// Runs compare.js over `(expected, actual, any_order)` triples. Only trusted
+/// code runs here (nothing in it sleeps); it is async because it shares the
+/// QuickJS module, linked with the async WASI calls, with graded runs.
+async fn compare(inner: &Inner, items: Vec<(Value, Value, bool)>) -> Result<Vec<bool>, GradeError> {
     let n = items.len();
     let input = serde_json::to_vec(&serde_json::json!({ "items": items
         .into_iter()
@@ -291,14 +327,15 @@ fn compare_blocking(inner: &Inner, items: Vec<(Value, Value, bool)>) -> Result<V
     let limits = StoreLimitsBuilder::new().memory_size(inner.options.memory_limit).instances(1).build();
     let mut store = Store::new(&inner.engine, Host { wasi: wasi.build_p1(), limits });
     store.limiter(|h| &mut h.limits);
-    store.set_epoch_deadline(COMPARE_BUDGET.as_millis() as u64 / TICK.as_millis() as u64);
-    store.epoch_deadline_trap();
-    let instance = inner.javascript.instantiate(&mut store).map_err(internal)?;
+    let instance = inner.javascript.instantiate_async(&mut store).await.map_err(internal)?;
     let main = instance.get_typed_func::<(), ()>(&mut store, "_start").map_err(internal)?;
-    match main.call(&mut store, ()) {
-        Ok(()) => {}
-        Err(e) if e.downcast_ref::<I32Exit>().is_some_and(|x| x.0 == 0) => {}
-        Err(e) => return Err(GradeError::Internal(format!("compare failed: {e}; {}", tail(&stderr.contents())))),
+    match call_start(&mut store, main, COMPARE_BUDGET).await {
+        None => return Err(GradeError::Internal("compare failed: time limit".into())),
+        Some(Ok(())) => {}
+        Some(Err(e)) if e.downcast_ref::<I32Exit>().is_some_and(|x| x.0 == 0) => {}
+        Some(Err(e)) => {
+            return Err(GradeError::Internal(format!("compare failed: {e}; {}", tail(&stderr.contents()))));
+        }
     }
     let verdicts: Vec<bool> = serde_json::from_slice(&stdout.contents())
         .map_err(|e| GradeError::Internal(format!("compare output: {e}; {}", tail(&stderr.contents()))))?;

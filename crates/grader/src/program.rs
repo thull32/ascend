@@ -18,7 +18,7 @@ use wasmtime_wasi::p1;
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{I32Exit, WasiCtxBuilder};
 
-use crate::sandbox::{Host, Inner, TICK, internal, on_own_thread, tail};
+use crate::sandbox::{Host, Inner, TICK, current_thread, internal, on_own_thread, tail, ticks};
 use crate::{GradeError, Grader, ProgramJob, ProgramOutcome, Stop, TestHarness, TestRun};
 
 /// The largest test binary accepted. A Go test binary that imports
@@ -123,9 +123,7 @@ fn run_program_blocking(inner: &Inner, job: ProgramJob) -> Result<ProgramOutcome
         }
     };
     drop(job.wasm);
-    // The guest runs on fibers driven by this thread; the runtime is only
-    // there for WASI's async calls and the per-test deadline.
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(internal)?;
+    let runtime = current_thread()?;
     let tests =
         job.tests.iter().map(|name| runtime.block_on(run_test(inner, &pre, job.harness, name, per_test))).collect();
     Ok(ProgramOutcome { load_error: None, tests, budget, elapsed: started.elapsed() })
@@ -247,7 +245,7 @@ async fn run_test(
         .build();
     let mut store = Store::new(&inner.programs.engine, Host { wasi: wasi.build_p1(), limits });
     store.limiter(|h| &mut h.limits);
-    store.set_epoch_deadline((limit.as_millis() / TICK.as_millis()).max(1) as u64);
+    store.set_epoch_deadline(ticks(limit));
     store.epoch_deadline_trap();
 
     let started = Instant::now();
