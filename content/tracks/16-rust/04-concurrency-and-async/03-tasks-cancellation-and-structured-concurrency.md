@@ -743,8 +743,9 @@ prompt: |
 
   Rewrite the stop signal the way a Tokio reviewer expects: the loop waits on the refresh interval
   and on a stop signal at the same time in a `select!`, and observes the signal only while waiting,
-  never in the middle of a refresh. Use a channel from `tokio::sync` for the signal; no atomics and
-  no polling a channel's state.
+  never in the middle of a refresh. A stop requested during a refresh must win over any tick that
+  came due meanwhile; one test checks that fifty times over. Use a channel from `tokio::sync` for
+  the signal; no atomics and no polling a channel's state.
 
   Done when the tests still pass and the checks are quiet: this exercise forbids atomics and the
   polling methods `has_changed`, `try_recv` and `is_cancelled` in your file.
@@ -884,30 +885,34 @@ test_file:
 
     #[tokio::test(start_paused = true)]
     async fn a_refresh_in_progress_finishes_and_is_stored() {
-        let value = latest();
-        let source = Source {
-            slow: Arc::new(vec![(2, Duration::from_secs(5))]),
-            ..Source::default()
-        };
-        let refresher = Refresher::start(Duration::from_secs(1), value.clone(), source.fetcher());
-        sleep(Duration::from_millis(2_500)).await; // call 2 started at 2 s and runs until 7 s
-        let start = Instant::now();
-        refresher.stop().await;
-        assert_eq!(
-            source.calls(),
-            2,
-            "no refresh may start once stop has been called"
-        );
-        assert_eq!(
-            *value.lock().unwrap(),
-            Some(2),
-            "stop must let the refresh it interrupted finish and store its value"
-        );
-        assert_eq!(
-            start.elapsed(),
-            Duration::from_millis(4_500),
-            "stop waits for that refresh"
-        );
+        // The same scenario fifty times with a fresh refresher, so that a stop
+        // which can lose a race shows up on every run, not on some of them.
+        for round in 1..=50 {
+            let value = latest();
+            let source = Source {
+                slow: Arc::new(vec![(2, Duration::from_secs(5))]),
+                ..Source::default()
+            };
+            let refresher = Refresher::start(Duration::from_secs(1), value.clone(), source.fetcher());
+            sleep(Duration::from_millis(2_500)).await; // call 2 started at 2 s and runs until 7 s
+            let start = Instant::now();
+            refresher.stop().await;
+            assert_eq!(
+                source.calls(),
+                2,
+                "round {round}: no refresh may start once stop has been called"
+            );
+            assert_eq!(
+                *value.lock().unwrap(),
+                Some(2),
+                "round {round}: stop must let the refresh it interrupted finish and store its value"
+            );
+            assert_eq!(
+                start.elapsed(),
+                Duration::from_millis(4_500),
+                "round {round}: stop waits for that refresh"
+            );
+        }
     }
 forbid:
   - pattern: 'sync::atomic|Atomic'
