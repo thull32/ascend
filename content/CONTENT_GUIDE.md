@@ -309,6 +309,16 @@ For classes (e.g. `MinStack`) set `entry` to the class name and make each test
 return values (`[null, null, 1]`); the runner instantiates and replays.
 1–2 exercises per DS/algorithm lesson; optional elsewhere.
 
+#### Language tracks: the program form
+
+Exercises in the Rust and Go tracks use a different form: no `entry` or
+`tests`, but a `test_file` the server compiles with the learner's file, plus
+optional `lints` and `forbid`. It runs only on the server. The format, the
+rules and how solutions are checked are in `LANGUAGE_GUIDE.md` ("Exercises:
+real compilers, real tests"). A "Fix it" starter that is deliberately not
+valid syntax opts out of the formatting check with a top-level YAML comment,
+`# starter-unformatted: <why>` (`scripts/check_program_exercises.py`).
+
 ### Quiz — ```` ```quiz ```` (YAML list)
 
 ```quiz

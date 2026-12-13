@@ -50,6 +50,7 @@ Requirements: Rust (stable), Node 24 + pnpm, Docker (for Postgres), Python 3 wit
 make db            # Postgres 17 on :5433
 cp .env.example .env   # add ANTHROPIC_API_KEY to enable the coach and interviews
 make grader        # WebAssembly runtimes the server grades submissions in (once)
+make builder       # Rust and Go toolchain workspace for the language tracks (once; needs rustup's wasm32-wasip1 target and Go 1.27)
 make web           # build the SPA (embedded into the server binary)
 make run           # http://localhost:8080
 ```
@@ -61,6 +62,7 @@ For frontend work with hot reload, run the API (`cargo run -p ascend-api`) and `
 make check         # fmt, clippy, unit + integration tests, content + problem validation, typecheck, vitest
 make e2e           # Playwright against the running server
 make image         # production Docker image
+make image-builder # the build service's image (compiles learners' Rust and Go)
 ```
 
 ## Contributing content

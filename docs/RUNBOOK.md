@@ -6,7 +6,8 @@ What to do when an alert fires or a deploy misbehaves. Each alert in
 
 ## Scaling back up
 
-Production runs lean while Ascend is invite-only: one `ascend` replica grading in-process, plus `Postgres`.
+Production runs lean while Ascend is invite-only: one `ascend` replica grading in-process, plus `Postgres`
+and the `builder` that compiles Rust and Go (`LANGUAGES`; see [Compiling Rust and Go](#compiling-rust-and-go)).
 The rest of this runbook (alerts, Grafana, Jaeger, the grading service) applies once the switches in
 `.railway/railway.ts` are on:
 
@@ -27,6 +28,7 @@ service:
 
 ```bash
 railway variables --service grader --set "GRADER_TOKEN=$(openssl rand -hex 32)"   # the API references it
+railway variables --service builder --set "BUILDER_TOKEN=$(openssl rand -hex 32)" # the API references it
 railway variables --service grafana --set "GF_SECURITY_ADMIN_PASSWORD=$(openssl rand -base64 24)"
 railway variables --service ascend --set "RESEND_API_KEY=re_..." --set "EMAIL_FROM=Ascend <noreply@your-domain>"
 railway variables --service alertmanager --set "ALERT_WEBHOOK_URL=https://discord.com/api/webhooks/..."
@@ -35,6 +37,10 @@ railway variables --service alertmanager --set "ALERT_WEBHOOK_URL=https://discor
 Rotating `GRADER_TOKEN` redeploys the grader first; the API picks up the
 reference on its next deploy, so redeploy the API right after
 (`railway redeploy --service ascend`). Between the two, grading answers 503.
+
+`BUILDER_TOKEN` works the same way. Set it before the builder's first deploy: without it the service
+exits at start-up and crash-loops. After rotating it, redeploy the API; until then Rust and Go
+submissions fail (the builder refuses the old token) and everything else works.
 
 ## API errors
 
@@ -71,6 +77,53 @@ busy".
    `GRADER_SLOTS` (2) at once; prefer replicas to slots.
 3. The API retries a busy replica once; persistent 503s from `/api/submissions`
    mean every replica is full or the grader is down (`railway logs --service grader`).
+
+## Compiling Rust and Go
+
+The `builder` service compiles learners' Rust and Go into WebAssembly test binaries; the API (or the
+grader) runs them ([ADR 0007](adr/0007-compiling-rust-and-go.md)). It holds no secrets but
+`BUILDER_TOKEN` and has no public domain.
+
+**Symptoms and what to check.**
+
+- *"Not available on this server"* for every Rust and Go exercise: the API has no builder. Check that
+  `LANGUAGES` is on in `.railway/railway.ts` and that the `ascend` service has `BUILDER_URL` and
+  `BUILDER_TOKEN` (`railway variables --service ascend`). Python and JavaScript are unaffected.
+- *Busy* (a 503 with `Retry-After` from `/api/submissions`, for Rust and Go only): every builder slot
+  stayed taken for the queue timeout. Look at `railway logs --service builder` (one `built` line per
+  build, with `elapsed_ms` and slots `in_use`/`total`) and CPU in Railway. Add replicas (below).
+- *Builds timing out* (a compile error saying the build ran out of time): each build has 30 s
+  (`BUILDER_TIMEOUT_SECS`), after which its processes are killed. A normal build takes 0.1 to 0.4 s,
+  so a timeout means a starved CPU (check the replica's CPU and memory in Railway) or one pathological
+  submission (compile-time evaluation or macro expansion that never ends), which only fails itself.
+- *Builds failing for everyone* (an error 500, or every submission reporting a build failure):
+  `railway logs --service builder` for `build failed` or `builder workspace not found`. The workspace
+  is baked into the image, so the latter means a broken image: redeploy the previous deployment.
+- *The builder crash-loops right after a deploy*: its log says `BUILDER_TOKEN is required` (or that it
+  must be at least 32 characters). Set it ("Secrets" above), then redeploy the API.
+
+**Scaling.** Raise the `builder` replica count in `.railway/railway.ts`, plan and apply. Keep
+`BUILDER_SLOTS` at 1: compilers of every job run as one user, so two overlapping builds could read each
+other's in-flight source through `/proc` (`include_str!`). Builds are short, so a replica handles a few
+per second; slots go above 1 only once each job runs as its own uid (or under `hidepid` or Landlock).
+
+**Saving cost.** `LANGUAGES = false` removes the service and the API's two variables in one apply; Rust
+and Go exercises then say they are not available. Turning it back on needs `BUILDER_TOKEN` set again.
+
+**First deploy** (the change that adds the builder):
+
+1. Merge to main. CI builds both images and compiles a Rust and a Go exercise through the builder.
+2. `railway config plan`. It should only add: `Create service builder`, and set `BUILDER_URL` and
+   `BUILDER_TOKEN` on `ascend` (1 to add, 2 to change, 0 to destroy). Stop if it changes anything else.
+3. `railway config apply`. The new builder has no token yet, so it fails to start until the next step;
+   the API's deploy from this apply may not pass its health check either, and the running deployment
+   keeps serving. Both are expected.
+4. Set the token: `railway variables --service builder --set "BUILDER_TOKEN=$(openssl rand -hex 32)"`.
+   This deploys the builder; wait until `/healthz` passes (`railway logs --service builder` shows
+   `build service listening`).
+5. Redeploy the API so it resolves the reference: `railway redeploy --service ascend`.
+6. Verify with one submission: open a Rust or Go exercise signed in, submit the starter, and see the
+   server's results (tests and the lint check) rather than "not available".
 
 ## Database connections
 

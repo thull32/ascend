@@ -35,11 +35,12 @@ flowchart LR
 crates/core      domain layer: config, errors, entities, content engine, auth, AI, services (no HTTP)
 crates/api       HTTP adapter: router, middleware, extractors, routes, static hosting (lib + bin)
 crates/grader    server-side grading: learner code in a WebAssembly sandbox (Wasmtime, CPython, QuickJS)
+crates/builder   build service: compiles learner Rust and Go to wasm32-wasip1 test binaries (rustc, clippy, go)
 migration        SeaORM migrations, append-only
 content          curriculum (tracks/modules/lessons) and practice problems, Markdown + YAML
 web              React SPA, code runners (Web Workers), visualisation engine
 scripts          problem validator, grader runtime fetcher, dev helpers
-runtimes         (gitignored) the grader's WebAssembly runtimes, from `make grader`
+runtimes         (gitignored) the grader's WebAssembly runtimes (`make grader`) and the builder's toolchain workspace (`make builder`)
 docs             this file and architecture decision records
 ```
 
@@ -177,6 +178,46 @@ recorded. The harness and the comparison rule are one file each, shared by the b
 See [ADR 0003](adr/0003-client-side-code-execution.md), [ADR 0005](adr/0005-server-side-grading.md) and
 [ADR 0006](adr/0006-scaling-the-deployment.md).
 
+### Rust and Go
+
+The language tracks' exercises are compiled, not interpreted, and run only on the server
+([ADR 0007](adr/0007-compiling-rust-and-go.md)). The learner edits one file; the exercise supplies a test
+file, which the editor shows read-only.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant A as API (SubmissionService)
+  participant U as builder (ascend-builder)
+  participant G as grader (in-process, or --serve-grader)
+  B->>A: POST /api/submissions {language: rust|go, code}
+  A->>A: forbid rules (regex, comments removed)
+  A->>U: POST /build {source, tests, lints} (BUILDER_TOKEN)
+  U-->>A: diagnostics + wasm32-wasip1 test binary (none if it does not compile)
+  A->>G: run_program {wasm, test names, time limit}
+  G-->>A: per test: passed, output, ms (one fresh instance each)
+  A-->>B: tests + checks (lint, forbid) + diagnostics; stored in submissions
+```
+
+1. **Forbid rules** (`forbid` in the exercise) match the learner's file with comments removed.
+2. **Build.** `ascend-builder` compiles the learner's file and the test file against prebuilt blessed
+   dependencies: Rust with `clippy-driver` then `rustc --test`, Go with `go test -c` plus `go vet` and
+   staticcheck. It returns every diagnostic, with positions in the files as submitted, and the binary
+   when nothing is an error. No cargo, no network, a 30 s deadline per build.
+3. **Run.** The grader validates the module (WASI preview 1 imports only, 32 MiB at most), compiles it
+   with Winch and runs each test the loader found in the test file in its own instance, with the
+   per-test time limit and the sandbox's memory limit.
+4. **Verdict.** Passed when every test passed, the learner's file has no warning (`lint` check) and no
+   forbid rule matched (`forbid` check). A compile error fails every test and the lint check.
+
+The API reaches the builder through `BUILDER_URL` and `BUILDER_TOKEN` (production, the `builder`
+service), or runs it in-process from a prepared directory, `BUILDER_DIR` (default `runtimes/builder`,
+made by `make builder`; how development and CI run). With neither, Rust and Go exercises answer "not
+available on this server". The builder service itself reads `BUILDER_TOKEN` (required, 32+ characters),
+`BUILDER_DIR` (`/opt/ascend/builder` in its image), `BUILDER_SLOTS` (builds at once; 1 in production),
+`BUILDER_TIMEOUT_SECS` (30), `HOST`, `PORT` and `LOG_JSON`. Each reference solution in
+`solutions/exercises/<lesson>/<id>.rs|.go` is graded in CI, which also checks that every starter fails.
+
 ## Visualisations
 
 `web/src/viz` is a frame-based engine: each algorithm is a pure generator from input to a list of frames
@@ -209,13 +250,15 @@ with a JSON fence (` ```viz {"type": "graph", "algorithm": "dijkstra", …} `).
 ## Deployment
 
 `.railway/railway.ts` declares everything ([ADR 0006](adr/0006-scaling-the-deployment.md)). While Ascend is
-invite-only it runs lean: `ascend` (one replica, grading in-process) and `Postgres`, about 0.15 GB of memory
-in all. Two switches in that file bring back the rest; each is one apply (runbook, "Scaling back up"):
+invite-only it runs lean: `ascend` (one replica, grading in-process), `Postgres` and `builder` (Rust and Go
+compilation). Three switches in that file decide the rest; each is one apply (runbook, "Scaling back up"
+and "Compiling Rust and Go"):
 
 | Service | What | Replicas | Reached | Switch |
 |---|---|---|---|---|
 | `ascend` | API and SPA (this binary) | 1, or 2+ with `PHASE_2` | public domain | always |
 | `Postgres` | primary, 50 GB volume | 1 | private network | always |
+| `builder` | `ops/builder/Dockerfile`: Rust and Go toolchains, compiles learners' code to wasm; a token, no other secrets | 1+, one build at a time each | private network | `LANGUAGES` |
 | `grader` | same image, `--serve-grader`: the WebAssembly runtimes and a token, no other secrets | 2+ | private network | `PHASE_2` |
 | `prometheus` | OTLP metrics receiver, SLO rules, 30 days on a volume | 1 | private network | `OBSERVABILITY` |
 | `alertmanager` | routes alerts to `ALERT_WEBHOOK_URL` | 1 | private network | `OBSERVABILITY` |
@@ -242,5 +285,8 @@ bucket is per replica, which is fine for what it guards.
   whole run, pinning a server connection, and long DDL should not queue behind app traffic.
 - **Grader replicas** scale with grading CPU, independently: 2 runs each, and the API retries a busy
   replica once. `GraderSaturated` says when to add one.
+- **Builder replicas** scale with Rust and Go submissions. Each runs one build at a time (0.1 to 0.4 s;
+  `BUILDER_SLOTS=1` until each job has its own uid, ADR 0007) and answers 503 with `Retry-After` when
+  its queue wait runs out, so add replicas rather than slots.
 - **Postgres** is the next bottleneck: the hot read paths (curriculum, lessons, problems) never touch it,
   and retention bounds the tables that grow per attempt and per message.
