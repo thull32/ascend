@@ -141,6 +141,9 @@ grader.) Blocks are compiled natively against the lesson manifests in `solutions
 `solutions/examples/go/`, which are a superset of what exercises may use, so lesson code is written as
 a reader would write it on their own machine (`#[tokio::main]` on the default multi-threaded runtime, a
 real `TcpListener`). If a lesson needs a crate or module that is not in the manifest, add it there.
+Test code in blocks and example files (`#[cfg(test)]` modules, `#[test]` and `#[tokio::test]`
+functions, Go's `func TestX(t *testing.T)`) is compiled too, as the test build would compile it, and
+never run.
 
 A block passes in one of two ways:
 
@@ -174,6 +177,9 @@ Words after the language in the fence's info string change the check:
   Follow it with the compiler's real output in a `text` block.
 - ```` ```rust fragment ```` and ```` ```go fragment ```` — not checked. For a line or two quoted inside
   an argument (`defer t.Stop()`), never for code the reader is meant to learn from. Keep these rare.
+  Code that uses compile-time-checked query macros (`sqlx::query!` and its family) is a fragment
+  too: they need a database at build time, and the check never connects to one. Any output the
+  lesson shows for such code comes from a real build you ran, against a real database.
 
 Warnings do not fail a block (teaching code often has an unused variable), but do not show code a
 linter would flag unless that is the point being made. Output goes in a `text` block directly after
