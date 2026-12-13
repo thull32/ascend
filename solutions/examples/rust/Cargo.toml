@@ -43,6 +43,7 @@ bytes = "1"
 itertools = "0.15"
 rayon = "1"
 tracing = "0.1"
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "macros", "migrate"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [workspace]
