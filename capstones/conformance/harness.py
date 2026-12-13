@@ -407,6 +407,10 @@ class PgProxy:
         self._socks = set()
         self._held_bytes = 0
         self._last_traffic = time.monotonic()
+        # Seconds by which every reply from Postgres is late: each round trip
+        # of the server's, and so each of its transactions, takes that much
+        # longer, while Postgres itself runs at full speed.
+        self.reply_delay = 0.0
         self._stopped = False
         self._listener = None
         self._listen()
@@ -442,15 +446,17 @@ class PgProxy:
                     return
                 self._socks.update((client, upstream))
                 self._last_traffic = time.monotonic()
-            for src, dst in ((client, upstream), (upstream, client)):
-                threading.Thread(target=self._pump, args=(src, dst), daemon=True).start()
+            for src, dst, replies in ((client, upstream, False), (upstream, client, True)):
+                threading.Thread(target=self._pump, args=(src, dst, replies), daemon=True).start()
 
-    def _pump(self, src, dst):
+    def _pump(self, src, dst, replies):
         try:
             while True:
                 data = src.recv(65536)
                 if not data:
                     break
+                if replies and self.reply_delay:
+                    time.sleep(self.reply_delay)
                 if not self._flowing.is_set():
                     with self._lock:
                         self._held_bytes += len(data)

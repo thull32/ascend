@@ -85,6 +85,43 @@ class ConcurrentClaimTest(JobqCase):
         self.assertEqual(len(claimed), total, "every job is handed out")
 
 
+class SkipLockedTest(JobqCase):
+    def test_a_slow_claim_does_not_hold_up_another(self):
+        # Two servers on one database. The slow one's replies from Postgres are each 0.5 s late,
+        # so its claim transaction holds its row locks for a second or more. Claims on the fast
+        # one, made all along, must skip those rows rather than wait for them. (A claim made of
+        # a single statement holds its locks for no time at all, and passes too.)
+        delay = 0.5
+        proxy = PgProxy(self)
+        _, slow = start_server(self, database_url=proxy.database_url, JOBQ_DB_TIMEOUT_MS=30000)
+        _, fast = start_server(self)
+        queue = unique()
+        for _ in range(200):
+            self.ok(fast.enqueue(queue), 201)
+        proxy.reply_delay = delay
+        done = threading.Event()
+        slow_result = {}
+
+        def slow_claim():
+            slow_result["resp"] = slow.claim(queue, "slow", 5, 60)
+            done.set()
+
+        threading.Thread(target=slow_claim, daemon=True).start()
+        latencies = []
+        while not done.is_set():
+            start = time.monotonic()
+            jobs = self.ok(fast.claim(queue, "fast", 1, 60), 200, "a claim on the fast server")["jobs"]
+            latencies.append(time.monotonic() - start)
+            self.assertEqual(len(jobs), 1, "the queue ran dry: the test needs more jobs")
+            time.sleep(0.03)
+        self.assertEqual(len(self.ok(slow_result["resp"], 200, "the slow claim")["jobs"]), 5)
+        self.assertGreater(len(latencies), 5, "the fast server claimed while the slow claim ran")
+        worst = max(latencies)
+        self.assertLess(worst, delay * 0.7,
+                        f"a claim took {worst:.2f}s while another server's claim held rows: claims must skip "
+                        "rows another claim has locked (FOR UPDATE SKIP LOCKED), not wait for them")
+
+
 class ConcurrentIdempotencyTest(JobqCase):
     N = 16
 
