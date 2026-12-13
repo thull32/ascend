@@ -2,7 +2,7 @@
 slug: axum-and-tower
 title: "axum and tower: handlers are functions, middleware is a service"
 description: Write axum handlers whose argument types do the parsing and the authorisation, pass state explicitly, wrap cross-cutting work in tower layers in an order you can predict, and read this app's router and middleware stack the way a reviewer does, with the cost of each layer measured.
-minutes: 60
+minutes: 55
 difficulty: medium
 tags: [rust, axum, tower, http, middleware, services, languages]
 ---
