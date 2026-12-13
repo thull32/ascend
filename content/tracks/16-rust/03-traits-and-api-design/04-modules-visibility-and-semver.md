@@ -237,7 +237,7 @@ error[E0451]: field `tokens` of struct `TokenBucket` is private
    |         ^^^^^^ private field
 ```
 
-(A `dead_code` warning came first and is trimmed.) So construction goes through `new` and `with_clock`, the only places where an invariant such as `tokens <= capacity` can be established.
+(A `dead_code` warning came first and is trimmed.) Go enforces the same idea with a capital letter and an `internal/` directory ([Go packages and naming](/learn/go/the-go-way/packages-and-naming)); Rust's unit is the module, and its default is private. So construction goes through `new` and `with_clock`, the only places where an invariant such as `tokens <= capacity` can be established.
 
 **`pub use` re-exports.** `pub use bucket::TokenBucket;` makes `throttle::TokenBucket` a public path to a type in a private module; the Reference describes it as short-circuiting the "privacy chain". The re-export is the promise; the module path is not. Rustdoc documents such items where they are re-exported, so the crate's front page lists exactly three names.
 
@@ -537,7 +537,7 @@ A **workspace** is several crates with one `Cargo.lock` and one target directory
 
 ## This repository, read as an example
 
-This app is a workspace of crates nobody else depends on: `crates/core` and `crates/api` both say `publish = false`, and that changes what `pub` means. `ascend-core` declares nine public modules and re-exports two names:
+This app ([Rust essentials](/learn/senior-craft/languages-for-senior-engineers/rust-essentials) traces a request through it) is a workspace of crates nobody else depends on: `crates/core` and `crates/api` both say `publish = false`, and that changes what `pub` means. `ascend-core` declares nine public modules and re-exports two names:
 
 ```rust repo:crates/core/src/lib.rs
 pub use config::Config;
