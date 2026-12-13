@@ -11,7 +11,7 @@ import type { EditorView } from "@codemirror/view";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { isServerLanguage, LANG_LABEL, LINTERS, PROGRAM_FILES } from "../lib/languages";
-import { useInvalidateProgress } from "../lib/queries";
+import { useFeatures, useInvalidateProgress } from "../lib/queries";
 import type { Diagnostic, ExerciseSpec, ForbidRule, GradedSubmission, Submission, TestCase } from "../lib/types";
 import { cn, timeAgo } from "../lib/utils";
 import { onRunnerStatus, runTests, warmRunner } from "../runner";
@@ -139,6 +139,9 @@ export function CodeRunner(props: CodeRunnerProps) {
   const runId = useRef(0);
   const restoredFor = useRef<string | null>(null);
   const serverRun = isServerLanguage(language);
+  const features = useFeatures();
+  /** Rust/Go on a server with no compiler for them: say so before any code is written. */
+  const noCompiler = serverRun && features.data?.compiled_exercises === false;
   const testFile = serverRun ? props.testFile?.[language] : undefined;
   const persist = !!user && props.persist !== false;
   const attempts = useQuery({
@@ -355,7 +358,12 @@ export function CodeRunner(props: CodeRunnerProps) {
         <Button variant="ghost" onClick={reset} title="Reset to starter code" className="px-2">
           <RotateCcw className="h-4 w-4" />
         </Button>
-        <Button onClick={run} disabled={running || (serverRun && !user)} title={serverRun && !user ? "Sign in to run the tests on the server" : undefined} data-testid="run-tests">
+        <Button
+          onClick={run}
+          disabled={running || (serverRun && !user) || noCompiler}
+          title={noCompiler ? `${LANG_LABEL[language]} exercises are not available on this server` : serverRun && !user ? "Sign in to run the tests on the server" : undefined}
+          data-testid="run-tests"
+        >
           <Play className="h-4 w-4" /> {running ? "Running…" : "Run tests"}
         </Button>
       </div>
@@ -429,7 +437,11 @@ export function CodeRunner(props: CodeRunnerProps) {
       )}
       {serverRun && (
         <div aria-live="polite">
-          {!user ? (
+          {noCompiler ? (
+            <p className="border-t border-line px-3 py-3 text-sm text-muted" data-testid="compiled-unavailable">
+              {LANG_LABEL[language]} exercises cannot be run on this server: it has no compiler set up for them. You can still read the tests and write your solution here.
+            </p>
+          ) : !user ? (
             <p className="border-t border-line px-3 py-3 text-sm text-muted" data-testid="sign-in-to-run">
               {LANG_LABEL[language]} exercises are compiled and run on the server.{" "}
               <Link to="/login" state={{ from: location.pathname }} className="text-accent">

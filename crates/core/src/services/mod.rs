@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod admin;
 pub mod audio;
+pub mod building;
 pub mod comments;
 pub mod daily;
 pub mod digest;
@@ -11,6 +12,7 @@ pub mod electives;
 pub mod funnel;
 pub mod grading;
 pub mod interviews;
+pub mod programs;
 pub mod progress;
 pub mod quiz;
 pub mod rate_limit;

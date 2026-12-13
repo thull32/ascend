@@ -53,7 +53,10 @@ async fn main() -> anyhow::Result<()> {
     // `ascend-api --grade-solutions [PREFIX] [--exercises|--problems]
     // [--require-all]` grades every
     // reference solution in ./solutions with the server's grader, exactly as
-    // learners' submissions are graded. Used by authors and by CI.
+    // learners' submissions are graded. Used by authors and by CI. Rust and
+    // Go exercises also need the builder workspace (`BUILDER_DIR`, `make
+    // builder`); without it they are skipped, unless `BUILDER_REQUIRED` is
+    // set (CI), which makes a missing workspace an error.
     if let Some(i) = std::env::args().position(|a| a == "--grade-solutions") {
         let args: Vec<String> = std::env::args().skip(i + 1).collect();
         let require_all = args.iter().any(|a| a == "--require-all");
@@ -111,7 +114,8 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let grader = state::load_grader(&config).await?;
-    let state = state::AppState::build(Arc::new(config.clone()), db, curriculum, grader)?;
+    let builder = state::load_builder(&config).await?;
+    let state = state::AppState::build(Arc::new(config.clone()), db, curriculum, grader)?.with_builder(builder);
     ascend_core::auth::password::warm_up().await;
     telemetry::observe(&state);
     let app = app::build(state.clone());
@@ -192,10 +196,22 @@ async fn grade_solutions(
         ascend_grader::Options { slots: parallel, queue_timeout: Duration::from_secs(3600), ..Default::default() };
     let grader =
         tokio::task::spawn_blocking(move || ascend_grader::Grader::load(std::path::Path::new(&dir), options)).await??;
+    let builder_dir = std::env::var("BUILDER_DIR").unwrap_or_else(|_| "runtimes/builder".into());
+    let builder_options =
+        ascend_builder::Options { slots: parallel, queue_timeout: Duration::from_secs(3600), ..Default::default() };
+    let builder = match ascend_builder::Builder::load(std::path::Path::new(&builder_dir), builder_options) {
+        Ok(b) => Some(b),
+        Err(e) if std::env::var_os("BUILDER_REQUIRED").is_some() => anyhow::bail!("builder: {e}"),
+        Err(e) => {
+            eprintln!("note: Rust and Go exercises are skipped: {e}");
+            None
+        }
+    };
     let solutions = std::env::var("SOLUTIONS_DIR").unwrap_or_else(|_| "solutions".into());
     let report = ascend_core::services::reference::check(
         &curriculum,
         &grader,
+        builder.as_ref(),
         std::path::Path::new(&solutions),
         filter,
         scope,
@@ -212,8 +228,12 @@ async fn grade_solutions(
     for f in &missing {
         println!("MISSING {} [{}]", f.target, f.language);
     }
+    let skipped = match report.skipped {
+        0 => String::new(),
+        n => format!(", {n} skipped (Rust and Go: no builder workspace; run `make builder`)"),
+    };
     println!(
-        "{} checked, {} passed, {} failed, {} missing",
+        "{} checked, {} passed, {} failed, {} missing{skipped}",
         report.graded,
         report.graded - failed.len() - missing.len(),
         failed.len(),

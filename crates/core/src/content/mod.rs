@@ -31,6 +31,7 @@ pub mod blocks;
 pub mod loader;
 pub mod model;
 pub mod search;
+pub mod source;
 
 pub use loader::{ContentSource, load_curriculum};
 pub use model::*;

@@ -326,6 +326,7 @@ name = "ascend-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ascend-builder",
  "ascend-core",
  "ascend-grader",
  "axum",
@@ -387,6 +388,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
+ "ascend-builder",
  "ascend-grader",
  "async-stream",
  "base64 0.23.1",
