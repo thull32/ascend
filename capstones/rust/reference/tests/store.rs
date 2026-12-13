@@ -353,8 +353,8 @@ async fn lifecycle<S: Store>(store: Arc<S>) {
 /// What concurrent claims can be seen to do from their results: no job goes to
 /// two of them, and none comes back short while enough jobs are ready. Whether
 /// a claim waited for another's row locks cannot be told from results
-/// (Postgres refills a LIMIT after a lock wait, so plain FOR UPDATE also
-/// returns full batches): the conformance suite's m3 SkipLockedTest checks it.
+/// (Postgres refills a `LIMIT` after a lock wait, so plain `FOR UPDATE` also
+/// returns full batches): the conformance suite's m3 `SkipLockedTest` checks it.
 async fn concurrent_claims<S: Store>(store: Arc<S>) {
     const CLAIMERS: usize = 8;
     const LIMIT: usize = 5;

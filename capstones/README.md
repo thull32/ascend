@@ -32,8 +32,10 @@ git clone --depth 1 --filter=blob:none --sparse https://github.com/thull32/ascen
 cd ascend && git sparse-checkout set capstones
 ```
 
-Each project is self-contained: copy `capstones/go/starter` (or `rust/starter`) anywhere, keep
-`SPEC.md`, `conformance/` and `docker-compose.yml` next to it, or set the paths in its `Makefile`.
+Each project is self-contained: copy the contents of `capstones/go/starter` (or `rust/starter`) into
+a repository of your own and put `SPEC.md`, `conformance/` and `docker-compose.yml` beside them. The
+`Makefile` finds the suite and the compose file there, or two directories up as in this repository,
+with no editing (`make CONFORMANCE=... COMPOSE_FILE=...` overrides both).
 
 You need Docker (for Postgres), Python 3.11+ (for the suite), and Go 1.27+ or Rust 1.98.1+.
 
