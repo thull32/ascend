@@ -1,7 +1,7 @@
-// Command leak_shapes produces each of the lesson's six leak shapes 100 times
-// and reports how many goroutines runtime.NumGoroutine and Go 1.27's
-// goroutineleak profile each see. Pass a shape's first word to run only that
-// one, and "dump" as a second argument to print the goroutine profile.
+// aux: counts the goroutines NumGoroutine and the goroutineleak profile see per leak shape; the lesson shows its numbers
+// Command leak_shapes produces each of the lesson's six leak shapes 100 times and reports how many
+// goroutines runtime.NumGoroutine and Go 1.27's goroutineleak profile each see. Pass a shape's first
+// word to run only that one, and "dump" as a second argument to print the goroutine profile.
 package main
 
 import (
