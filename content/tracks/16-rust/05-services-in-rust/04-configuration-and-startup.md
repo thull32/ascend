@@ -431,7 +431,7 @@ Know what your platform does with the probe. Railway's documentation ("Healthche
 
 A deploy replaces the process. The platform sends `SIGTERM`, waits, then sends `SIGKILL`, which cannot be caught. Kubernetes waits 30 seconds by default ("Termination of Pods": a TERM to the main process of each container, then KILL when the grace period expires). Railway's default, from its deployments reference, is **0 seconds** unless `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` is set, so a service that never sets it has no graceful shutdown at all, however carefully the code is written. This app sets it:
 
-```ts repo:.railway/railway.ts
+```typescript repo:.railway/railway.ts
 // Time between SIGTERM and SIGKILL for a replaced deployment. The
 // server's own shutdown is bounded to fit inside it: 25 s for open
 // connections, then 30 s for replies still being persisted.
@@ -581,7 +581,7 @@ The [`anyhow` lesson](/learn/rust/errors-and-types/application-errors-with-anyho
 
 **`#[tokio::main]` and the number of workers.** The macro builds a multi-threaded runtime whose worker count, per `tokio::runtime::Builder::worker_threads` (Tokio 1.54.2), defaults to the number of cores reported by `std::thread::available_parallelism`, and can be overridden with the `TOKIO_WORKER_THREADS` environment variable. On Linux, `available_parallelism` honours the CPU affinity mask and cgroup quotas; on this machine (32 threads), a `systemd-run` scope with `CPUQuota=200%` and `taskset -c 0,1` both made it report 2. The trap is a quota that is real but large. This app's comment says what Railway does:
 
-```ts repo:.railway/railway.ts
+```typescript repo:.railway/railway.ts
 // Railway reports its 24-vCPU limit as the CPU count, so by default the
 // runtime starts 24 worker threads and glibc up to 8 malloc arenas per
 // core, memory that is billed whether or not anything runs on it. Two

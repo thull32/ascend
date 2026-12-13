@@ -241,7 +241,9 @@ Fields that differ from the Python and JavaScript form:
   `cfg_attr` or a macro), and any staticcheck `//lint:ignore` or `//lint:file-ignore` directive in their
   Go, is itself a warning that fails the lint check, so neither a starter nor a solution may contain one.
   Attributes inside a dependency's macros and derives (`tokio::select!`, `#[derive(Deserialize)]`) are
-  theirs and are fine.
+  theirs and are fine. The usual case that needs care is a public trait with an `async fn`, which warns
+  (`async_fn_in_trait`): declare the method as `fn name(&self) -> impl Future<Output = T> + Send`, which
+  is what the lint recommends, and keep `async fn` in the implementations.
 - `forbid` (optional) is a list of `{pattern, message}`: a regular expression matched against the
   learner's file with comments removed (string literals are kept as written, so a rule can match an
   import path such as `"sync/atomic"`), and what to tell them when it matches. Patterns use the

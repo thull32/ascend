@@ -428,7 +428,8 @@ prompt: |
   method that copies the cart's lock, a context whose cancel function is
   thrown away, an error string written like a sentence, an `if` that
   returns `true` or `false`, and two names. Do not suppress anything with
-  `//lint:ignore`: every one of these findings is right.
+  `//lint:ignore`: every one of these findings is right, and the judge
+  here counts a suppression as a finding of its own.
 
   Done when the tests still pass and `go vet` and staticcheck are quiet.
 languages: [go]
@@ -586,9 +587,10 @@ prompt: |
   failed reservation is reported as success. The tests show both.
 
   Remove the suppressions and fix what each finding pointed at, keeping
-  `Submit`'s documented behaviour. The suppressions have to go: staticcheck
-  reports a `//lint:ignore` that no longer matches a finding, so a fix that
-  leaves them in place fails the lint check.
+  `Submit`'s documented behaviour. The suppressions have to go: the judge
+  here counts every `//lint:ignore` as a finding of its own, and staticcheck
+  itself reports one that no longer matches anything, so a fix that leaves
+  them in place fails the lint check.
 
   Done when the tests pass and staticcheck is quiet.
 languages: [go]

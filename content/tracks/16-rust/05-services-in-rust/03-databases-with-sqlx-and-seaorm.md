@@ -119,7 +119,7 @@ A connection is one Postgres backend process speaking one protocol conversation,
 
 The language-neutral arithmetic (Little's law, the budget across processes) is in [connection management](/learn/databases/storage-and-scale/connection-management). This app's version of it is three lines of deployment configuration in `.railway/railway.ts`:
 
-```ts repo:.railway/railway.ts
+```typescript repo:.railway/railway.ts
       // Up to 2 replicas, and up to 4 while a deploy overlaps old and new:
       // 4 x 15 = 60 of Postgres's 100 connections, leaving room for
       // migrations and psql. Boot warns if the headroom drops below 10.

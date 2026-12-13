@@ -167,7 +167,7 @@ Rules:
 - Use GitHub-flavoured Markdown. Tables, task lists and footnotes are fine.
 - Math: inline `$O(n \log n)$`, display `$$ ... $$` (KaTeX).
 - Code fences always have a language: `python`, `javascript`, `typescript`,
-  `rust`, `go`, `sql`, `bash`, `json`, `yaml`, `text`.
+  `rust`, `go`, `sql`, `bash`, `json`, `yaml`, `toml`, `text`.
 - Mermaid diagrams: ```` ```mermaid ```` (flowchart, sequenceDiagram,
   classDiagram, stateDiagram-v2, erDiagram, gantt). Keep them small.
 - Links to other lessons: `[Binary search](/learn/algorithms/sorting-searching/binary-search)`.
