@@ -96,7 +96,8 @@ Rust
 Go
 
 - Effective Go: `https://go.dev/doc/effective_go`
-- Go Code Review Comments: `https://go.dev/wiki/CodeReviewComments`
+- Go Code Review Comments: `https://go.dev/wiki/CodeReviewComments`, and other pages of the Go wiki
+  under `https://go.dev/wiki/` once you have opened them (for example `https://go.dev/wiki/MutexOrChannel`)
 - Google's Go style guide: `https://google.github.io/styleguide/go/` (guide, decisions, best practices)
 - The Go specification: `https://go.dev/ref/spec`, and the memory model: `https://go.dev/ref/mem`
 - The Go FAQ: `https://go.dev/doc/faq`
@@ -112,8 +113,11 @@ Go
 - Uber's Go style guide: `https://github.com/uber-go/guide/blob/master/style.md` (one company's
   conventions; say so when you cite it)
 
-Standards. An RFC may be cited by number and section and linked as
-`https://www.rfc-editor.org/rfc/rfc<number>` (for example RFC 9457 for problem details).
+Standards and platform documentation. An RFC may be cited by number and section and linked as
+`https://www.rfc-editor.org/rfc/rfc<number>` (for example RFC 9457 for problem details). The official
+documentation of a platform a lesson depends on (Kubernetes at `https://kubernetes.io/docs/`, PostgreSQL
+at `https://www.postgresql.org/docs/`, OpenTelemetry at `https://opentelemetry.io/docs/`) may be linked
+by page once you have opened it.
 
 Essays and post-mortems. Some of the community's positions live in an essay by a maintainer or in an
 organisation's own incident report, not in a manual. You may name one in the prose with its author, title
@@ -304,7 +308,10 @@ Designing the gate for "Make it idiomatic":
   - Time: do not sleep for real. Go tests that involve time or leaked goroutines run inside a
     `testing/synctest` bubble (stable since Go 1.25, works here): time is simulated, `synctest.Wait`
     settles every goroutine, and a goroutine still blocked when the bubble ends fails the test with a
-    dump of where it is parked. Rust tests use `#[tokio::test(start_paused = true)]`.
+    dump of where it is parked. Two things to design around: simulated time stops advancing once the
+    test function returns, so a test must wait for the goroutines it started; and a goroutine waiting
+    on a mutex is not "durably blocked", so time does not advance past it. Rust tests use
+    `#[tokio::test(start_paused = true)]`.
   Teach threads, the race detector, sockets and databases in prose with measured output, and leave
   hands-on practice with them to the track's capstone, which runs on the learner's machine.
 
