@@ -334,7 +334,7 @@ What blocks a runtime in real services, in rough order of how often it shows up 
 
 - **`std::thread::sleep`** in async code, usually in a retry loop. Use `tokio::time::sleep`.
 - **Synchronous file I/O** (`std::fs::read_to_string` on a request path). Use `tokio::fs`, which itself runs on `spawn_blocking`, or read at startup.
-- **DNS through `std::net::ToSocketAddrs`**, which calls the blocking resolver. Tokio's `lookup_host` moves it to the blocking pool.
+- **DNS through `std::net::ToSocketAddrs`**, which calls the system's blocking resolver. Use `tokio::net::lookup_host`, or resolve once at startup.
 - **A `std::sync::Mutex` held for a long time**, or contended by many threads. Short sections are fine (the [shared state lesson](/learn/rust/concurrency-and-async/shared-state-in-async) measured them); a lock held around a computation stalls every worker that wants it.
 - **Synchronous HTTP clients** (`reqwest::blocking`, `ureq`) called from async code: each call holds a worker for a whole network round trip.
 - **CPU work that grew.** The serialisation of a 20 KB response is fine; the same code on a 20 MB export is not, and nothing in the code changed.
