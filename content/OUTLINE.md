@@ -625,7 +625,7 @@ Each track ends in a capstone built on the learner's own machine, where threads,
 the race detector and a profiler exist; the two capstones implement the same service so the idioms can be
 compared.
 
-### Track `16-rust` → slug `rust` "Rust, Idiomatically" (icon: box, elective)
+### Track `16-rust` → slug `rust` "Rust, Idiomatically" (icon: code, elective)
 
 Module `01-ownership-in-practice` "Ownership as API design"
 1. from-python-to-ownership — What transliterated Python looks like in Rust (clone everywhere, index loops, `Rc<RefCell<_>>` by reflex) and the shift that replaces it: who owns, who borrows, who may mutate
@@ -676,7 +676,7 @@ Module `06-tooling-and-production` "Tooling, performance and production"
 Capstone (on the learner's machine, starter repository and test suite): a job-queue HTTP service with axum,
 sqlx on Postgres and tracing, built in milestones.
 
-### Track `17-go` → slug `go` "Go, Idiomatically" (icon: workflow, elective)
+### Track `17-go` → slug `go` "Go, Idiomatically" (icon: terminal, elective)
 
 Module `01-the-go-way` "The Go way"
 1. from-python-to-go — What transliterated Python looks like in Go (class hierarchies, exceptions by `panic`, getters, clever one-liners) and the stance that replaces it: explicit, plain, formatted by `gofmt`
