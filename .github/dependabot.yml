@@ -12,8 +12,12 @@ updates:
     groups:
       actions: { patterns: ["*"] }
 
+  # The app's Dockerfile and the build service's (ops/builder/Dockerfile),
+  # one group: both compile with the same cargo-chef image, so they move
+  # together. The builder's Go (GO_VERSION/GO_SHA256 there) is not a base
+  # image and is bumped by hand.
   - package-ecosystem: docker
-    directory: /
+    directories: ["/", "/ops/builder"]
     schedule: { interval: weekly }
     groups:
       base-images: { patterns: ["*"] }

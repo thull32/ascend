@@ -3,6 +3,7 @@
 
 Formula (from CONTENT_GUIDE.md): words of prose / 120 + 10 per exercise,
 rounded to the nearest 5 and never below 10. Prose excludes fenced blocks
+(the `exercise`, `quiz` and `viz` blocks whole, code inside them included)
 and tables. Idempotent; `--check` exits 1 if any file would change.
 
 Usage: python3 scripts/recompute_minutes.py [--check] [paths...]
@@ -17,9 +18,38 @@ FRONT = re.compile(r"^---\n(.*?)\n---\n", re.S)
 MINUTES = re.compile(r"^minutes:\s*\d+\s*$", re.M)
 
 
+# The special blocks, found as the content loader finds them
+# (crates/core/src/content/blocks.rs): closed only by a fence at the start of
+# a line. Their YAML may hold fenced code of its own, indented inside a block
+# scalar (a program exercise's prompt or a Rust doc comment in its starter, a
+# quiz question's snippet; content/LANGUAGE_GUIDE.md), which must not end them.
+SPECIAL = re.compile(r"^```(exercise|quiz|viz)[^\n]*\n.*?^```[ \t]*$", re.S | re.M)
+OPEN = re.compile(r"^( *)(`{3,}|~{3,})")
+
+
+def strip_fences(text: str) -> str:
+    """Drop every other fenced block (CommonMark-style: the closing fence uses
+    the opening's character, is at least as long, and carries nothing else)."""
+    out: list[str] = []
+    fence: tuple[int, str] | None = None
+    for line in text.split("\n"):
+        if fence is None:
+            m = OPEN.match(line)
+            if m:
+                fence = (len(m.group(1)), m.group(2))
+            else:
+                out.append(line)
+            continue
+        indent, marker = fence
+        close = re.match(r"^( *)(" + re.escape(marker[0]) + "{" + str(len(marker)) + r",})[ \t]*$", line)
+        if close and len(close.group(1)) <= indent + 3:
+            fence = None
+    return "\n".join(out)
+
+
 def minutes_for(body: str) -> int:
-    exercises = len(re.findall(r"^```exercise", body, re.M))
-    prose = re.sub(r"```.*?```", "", body, flags=re.S)
+    exercises = sum(m.group(1) == "exercise" for m in SPECIAL.finditer(body))
+    prose = strip_fences(SPECIAL.sub("", body))
     prose = re.sub(r"^\|.*\|$", "", prose, flags=re.M)
     words = len(re.findall(r"\b\w+\b", prose))
     raw = words / 120 + 10 * exercises
