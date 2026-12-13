@@ -18,13 +18,17 @@ A block passes when:
 - `fails`: it is an excerpt of a `*.fails.rs`/`*.fails.go` example file, or it
   fails to compile on its own with a compiler error in its own code. A
   failure caused by a crate or Go package the manifest does not provide, or
-  by the toolchain crashing, is reported, not accepted (see `diagnose`).
+  by the toolchain crashing, is reported, not accepted (Rust.compile and
+  Go.compile say how each is recognised).
 
 Example files live in `solutions/examples/<lesson-slug>/` (lesson slug =
 `track/module/lesson` from the front-matter slugs, as the content loader
 derives it). Each `*.rs`/`*.go` file there is one program and must compile on
 its own, except `*.fails.*`, which must not; a file no block excerpts is
-stale, an error.
+stale, an error, unless its first line is a comment `// aux: <reason>`: a
+program behind the lesson's measured numbers or tool transcripts, compiled
+but shown only through its output (blocks may still excerpt it; the reason
+is required).
 
 Excerpts. A block is an excerpt of a file when its lines appear in the file
 as consecutive lines, exactly, after: trailing whitespace is dropped from every
@@ -88,6 +92,8 @@ TRACKS = {
 }
 LANGS = {"rust": "rs", "go": "go"}
 MODES = {"fails", "fragment"}
+# First line of an example file that need not be excerpted, with its reason.
+AUX = re.compile(r"^//\s*aux:(.*)$")
 # A lesson fails when more than this share of its rust/go blocks are fragments.
 FRAGMENT_MAX_RATIO = 0.25
 # Lines of compiler output shown per failure.
@@ -152,6 +158,7 @@ class Lesson:
     slug: str  # track/module/lesson
     blocks: list[Block] = dataclasses.field(default_factory=list)
     problems: list[tuple[int, str, list[str]]] = dataclasses.field(default_factory=list)
+    aux: list[str] = dataclasses.field(default_factory=list)  # example files marked `// aux:`
 
     def problem(self, line: int, message: str, details: list[str] | None = None) -> None:
         self.problems.append((line, message, details or []))
@@ -319,9 +326,12 @@ class Example:
     lines: list[str] = dataclasses.field(default_factory=list)  # rstripped
     index: dict[str, list[int]] = dataclasses.field(default_factory=dict)  # stripped line -> positions
     excerpted: bool = False
+    aux: str | None = None  # the reason after `// aux:` on the first line ("" when missing)
 
     def __post_init__(self) -> None:
         self.lines = [ln.rstrip() for ln in self.code.split("\n")]
+        if m := AUX.match(self.lines[0]):
+            self.aux = m.group(1).strip()
         for i, ln in enumerate(self.lines):
             if ln.strip():
                 self.index.setdefault(ln.strip(), []).append(i)
@@ -728,6 +738,10 @@ def check(content: pathlib.Path, examples_root: pathlib.Path, cache: pathlib.Pat
             tasks.append(t)
         for ex in examples:
             stats["examples"] += 1
+            if ex.aux is not None:
+                lesson.aux.append(ex.path.name)
+                if not ex.aux:
+                    lesson.problem(0, f"{rel(ex.path)}: `// aux:` needs a reason (what the lesson shows of this program)")
             tasks.append(Task(Unit(ex.lang, ex.code), lesson, 0, rel(ex.path), 0, ex.fails, example=ex))
 
     if not only:
@@ -777,8 +791,9 @@ def hint(b: Block, ex: Example) -> str:
 
 def judge(t: Task, compiler, stats: dict[str, int]) -> None:
     u, lesson = t.unit, t.lesson
-    if t.example and not t.example.excerpted:  # matching needs no compiler
-        lesson.problem(0, f"{t.path} is stale: no block in the lesson is an excerpt of it")
+    if t.example and not t.example.excerpted and t.example.aux is None:  # matching needs no compiler
+        lesson.problem(0, f"{t.path} is stale: no block in the lesson is an excerpt of it (a program the lesson"
+                          " shows only through its output starts with a `// aux: <reason>` line)")
     if u.status == "skipped":
         return
     what = t.block.label if t.block else f"example file {t.path}"
@@ -844,7 +859,8 @@ def main(argv: list[str] | None = None) -> int:
     for lesson in report.lessons:
         frags = sum(1 for b in lesson.blocks if b.mode == "fragment")
         if args.verbose or frags:
-            print(f"{rel(lesson.path)}: {len(lesson.blocks)} rust/go blocks, {frags} fragment(s)")
+            aux = f", aux: {', '.join(lesson.aux)}" if lesson.aux else ""
+            print(f"{rel(lesson.path)}: {len(lesson.blocks)} rust/go blocks, {frags} fragment(s){aux}")
     problems = report.problems()
     for p in problems:
         print(p)

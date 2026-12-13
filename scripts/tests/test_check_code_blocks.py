@@ -175,6 +175,15 @@ LESSONS = {
         }}
         {T}
         """),
+    "i-aux.md": md(f"""
+        ---
+        slug: aux
+        title: Programs shown through their output
+        ---
+        {T}go
+        	n := measure()
+        {T}
+        """),
     "e-stale.md": md(f"""
         ---
         slug: stale
@@ -273,6 +282,29 @@ EXAMPLES = {
         }
 
         func main() { _ = count(1) }
+        """),
+    "aux/measure.go": md("""
+        // aux: measures something; the lesson shows only its output
+        package main
+
+        func main() {}
+        """),
+    "aux/excerpted.go": md("""
+        // aux: excerpted all the same, which is allowed
+        package main
+
+        func measure() int { return 1 }
+
+        func main() {
+        	n := measure()
+        	_ = n
+        }
+        """),
+    "aux/no_reason.go": md("""
+        // aux:
+        package main
+
+        func main() {}
         """),
     "stale/unused.go": md("""
         package main
@@ -384,7 +416,15 @@ class CheckCodeBlocks(unittest.TestCase):
         self.assertIn("h-go-missing.md:17:2: declared and not used: x", found[1])
 
     def test_a_stale_example_file_is_an_error(self):
-        self.assertIn("unused.go is stale", self.only("e-stale.md"))
+        p = self.only("e-stale.md")
+        self.assertIn("unused.go is stale", p)
+        self.assertIn("`// aux: <reason>`", p)  # says how to keep it
+
+    def test_aux_files_need_no_excerpt_but_a_reason(self):
+        p = self.only("i-aux.md")
+        self.assertIn("no_reason.go: `// aux:` needs a reason", p)
+        lesson = next(x for x in self.report.lessons if x.path.name == "i-aux.md")
+        self.assertEqual(lesson.aux, ["excerpted.go", "measure.go", "no_reason.go"])
 
     def test_too_many_fragments(self):
         self.assertIn("2 of 3 rust/go blocks are fragments", self.only("f-fragments.md"))

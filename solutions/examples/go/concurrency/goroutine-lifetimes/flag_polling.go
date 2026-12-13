@@ -1,6 +1,6 @@
-// Command flag_polling measures the CPU cost of 1,000 goroutines polling a
-// stop flag every 10 ms against 1,000 waiting on a channel with a
-// one-minute ticker. Run it with GOMAXPROCS=4.
+// aux: measures the CPU cost of polling a stop flag against waiting on a channel; the lesson shows its numbers
+// Command flag_polling measures the CPU cost of 1,000 goroutines polling a stop flag every 10 ms
+// against 1,000 waiting on a channel with a one-minute ticker. Run it with GOMAXPROCS=4.
 package main
 
 import (

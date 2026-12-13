@@ -1,7 +1,7 @@
-// Command leak_retention measures what a leaked goroutine retains: 10,000
-// leaked senders with an empty body, then with a 64 KiB body each. With a
-// profile name and debug level as arguments ("goroutine 1",
-// "goroutineleak 2") it then prints that profile.
+// aux: measures what a leaked goroutine retains; the lesson shows its numbers and its goroutine profiles
+// Command leak_retention measures what a leaked goroutine retains: 10,000 leaked senders with an
+// empty body, then with a 64 KiB body each. With a profile name and debug level as arguments
+// ("goroutine 1", "goroutineleak 2") it then prints that profile.
 package main
 
 import (

@@ -1,3 +1,4 @@
+// aux: the input of the lesson's `go fix -diff` transcript, whose hunk line numbers it keeps
 package fixme
 
 import "sync"
