@@ -6,6 +6,11 @@
 // Topology (docs/ARCHITECTURE.md#deployment):
 //   ascend        API + SPA behind Railway's edge (1 replica; 2+ with PHASE_2)
 //   Postgres      one primary, 50 GB volume
+// With LANGUAGES:
+//   builder       compiles learners' Rust and Go to WebAssembly
+//                 (ops/builder/Dockerfile); its token and nothing else, no
+//                 public domain; the API reaches it on the private network
+//                 and runs what it returns in the grader (ADR 0007)
 // With PHASE_2:
 //   grader        grading service, same image, --serve-grader; no secrets,
 //                 no public domain; the API reaches it on the private network
@@ -15,11 +20,13 @@
 //   jaeger        traces (OTLP)
 //   grafana       dashboards; the only observability service with a domain
 //
-// Both are off while Ascend is invite-only and idle: idle, they cost about
-// five times what the app does (Railway bills memory held, every minute).
-// Turning one back on is one apply; secrets they held (GRADER_TOKEN,
-// GF_SECURITY_ADMIN_PASSWORD, ALERT_WEBHOOK_URL) must be set again
-// (docs/RUNBOOK.md, "Scaling back up").
+// PHASE_2 and OBSERVABILITY are off while Ascend is invite-only and idle:
+// idle, they cost about five times what the app does (Railway bills memory
+// held, every minute). Turning one back on is one apply; secrets they held
+// (GRADER_TOKEN, GF_SECURITY_ADMIN_PASSWORD, ALERT_WEBHOOK_URL) must be set
+// again (docs/RUNBOOK.md, "Scaling back up"). LANGUAGES can be turned off the
+// same way to save the builder's memory: Rust and Go exercises then answer
+// "not available on this server" and everything else works.
 import { bucket, defineRailway, github, image, postgres, preserve, project, service, volume } from "railway/iac";
 
 const REPO = "thull32/ascend";
@@ -32,12 +39,13 @@ const APP_ORIGIN = DOMAIN_LIVE ? "https://ascend.engineering" : "https://ascend-
 const GRAFANA_ORIGIN = DOMAIN_LIVE ? "https://grafana.ascend.engineering" : "https://grafana-production-d1d7.up.railway.app";
 const PHASE_2 = false; // true: 2 API replicas grading through the grader service
 const OBSERVABILITY = false; // true: Prometheus, Alertmanager, Jaeger and Grafana
+const LANGUAGES = true; // true: the builder service, so Rust and Go exercises are graded
 
 export default defineRailway(() => {
   const region = "us-east4-eqdc4a";
   const internal = (name: string, port: number) => `http://${name}.railway.internal:${port}`;
   // Telemetry for every app process: push to Prometheus and Jaeger.
-  const telemetry = OBSERVABILITY
+  const telemetry: Record<string, string> = OBSERVABILITY
     ? {
         OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${internal("prometheus", 9090)}/api/v1/otlp/v1/metrics`,
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${internal("jaeger", 4318)}/v1/traces`,
@@ -79,6 +87,39 @@ export default defineRailway(() => {
       HOST: "::",
       PORT: "8080",
       LOG_JSON: "true",
+      RAILWAY_DEPLOYMENT_DRAINING_SECONDS: "40",
+      ...sized,
+      ...telemetry,
+    },
+  });
+
+  const builder = service("builder", {
+    // The repository root is the build context (the Dockerfile copies the
+    // workspace's crates and scripts/builder-toolchains.sh).
+    source: github(REPO, { checkSuites: true }),
+    build: {
+      builder: "DOCKERFILE",
+      dockerfilePath: "ops/builder/Dockerfile",
+      // Rebuild only when something in the image changes, not for content.
+      watchPatterns: ["ops/builder/**", "crates/builder/**", "scripts/builder-toolchains.sh", "Cargo.toml", "Cargo.lock"],
+    },
+    replicas: { [region]: 1 },
+    healthcheck: "/healthz",
+    healthcheckTimeout: 120,
+    env: {
+      // Shared with the API, which references it. Set once in Railway before
+      // the first deploy: the service refuses to start without it.
+      BUILDER_TOKEN: preserve(),
+      // One build at a time. Toolchains run as one user, so while two builds
+      // overlap, Rust's include_str! in one can read the other's in-flight
+      // source through /proc/<pid>/cwd. A build takes 0.1 to 0.4 s, so one
+      // slot costs little; scale with replicas, and raise this only once each
+      // job runs as its own uid (or under hidepid or Landlock): ADR 0007.
+      BUILDER_SLOTS: "1",
+      HOST: "::",
+      PORT: "8080",
+      LOG_JSON: "true",
+      // Fits a build in flight (30 s at most) after SIGTERM.
       RAILWAY_DEPLOYMENT_DRAINING_SECONDS: "40",
       ...sized,
       ...telemetry,
@@ -129,6 +170,9 @@ export default defineRailway(() => {
       AUDIO_S3_SECRET_ACCESS_KEY: preserve(),
       // Graded in-process unless PHASE_2: two runs at once.
       ...(PHASE_2 ? { GRADER_URL: internal("grader", 8080), GRADER_TOKEN: grader.env.GRADER_TOKEN } : { GRADER_SLOTS: "2" }),
+      // Rust and Go are compiled by the builder, then run where the rest is
+      // graded (in-process, or the grader with PHASE_2).
+      ...(LANGUAGES ? { BUILDER_URL: internal("builder", 8080), BUILDER_TOKEN: builder.env.BUILDER_TOKEN } : {}),
       // Strict: a dangling cross-reference or malformed block fails the build.
       CONTENT_LENIENT: "0",
       // Time between SIGTERM and SIGKILL for a replaced deployment. The
@@ -186,6 +230,7 @@ export default defineRailway(() => {
       app,
       audio,
       promData,
+      ...(LANGUAGES ? [builder] : []),
       ...(PHASE_2 ? [grader] : []),
       ...(OBSERVABILITY ? [prometheus, alertmanager, jaeger, grafana] : []),
     ],
