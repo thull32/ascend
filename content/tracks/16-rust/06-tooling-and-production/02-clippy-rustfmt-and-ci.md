@@ -119,7 +119,7 @@ error[E0453]: allow(clippy::dbg_macro) incompatible with previous forbid
   = note: `forbid` lint level was set on command line (`-F clippy::dbg_macro`)
 ```
 
-So `-D warnings` in CI makes warnings fail the build, but it does not stop anyone writing `#[allow]`: review does that, helped by clippy's `allow_attributes_without_reason` (restriction), which demands a `reason`, and `allow_attributes`, which bans `allow` in favour of `expect`. The exercises on this platform are judged the same way a strict CI would judge them, with one difference: the judge does not accept allow attributes, so a lint can only be satisfied by changing the code. Every Rust exercise in this track has run clippy's default lints plus the named lints its gate needed.
+So `-D warnings` in CI makes warnings fail the build, but it does not stop anyone writing `#[allow]`: review does that, helped by clippy's `allow_attributes_without_reason` (restriction), which demands a `reason`, and `allow_attributes`, which bans `allow` in favour of `expect`. The exercises on this platform are judged the way a strict CI judges code, with the review built in: the judge does not accept `allow` or `expect` attributes in your file (it is the same idea as a team that reviews every `allow`, except that here none passes), so a lint can only be satisfied by changing the code. Every Rust exercise in this track has run clippy's default lints plus the named lints its gate needed.
 
 ## Clippy's groups and `clippy.toml`
 
@@ -429,8 +429,8 @@ prompt: |
     `clone` that fed it goes too.
   - `uninlined_format_args`: name the variables inside the format string.
 
-  `unwrap_used` is on as well. The judge does not accept allow attributes (`#[allow]`,
-  `#[expect]`): the point is to change the code. Done when the tests pass and clippy is quiet.
+  `unwrap_used` is on as well. The judge does not accept `allow` or `expect` attributes in your
+  file: the point is to change the code. Done when the tests pass and clippy is quiet.
 languages: [rust]
 starter:
   rust: |
@@ -525,9 +525,6 @@ test_file:
         assert_eq!(report(""), Ok(want));
     }
 lints: [clippy::needless_pass_by_value, clippy::cast_possible_truncation, clippy::missing_errors_doc, clippy::uninlined_format_args, clippy::redundant_closure_for_method_calls, clippy::dbg_macro, clippy::print_stdout, clippy::print_stderr, clippy::unwrap_used]
-forbid:
-  - pattern: '#!?\[[^\]]*\b(?:allow|expect)\s*\('
-    message: "The judge does not accept allow or expect attributes here: change the code so the lint has nothing to say."
 hints:
   - "`str::trim` is a function from `&str` to `&str`, so `.map(str::trim)` replaces the closure."
   - "`skus` counts entries in a map, whose `len()` is a `usize`. The tests compare it with plain integer literals, which fit either type."
