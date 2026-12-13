@@ -184,6 +184,69 @@ LESSONS = {
         	n := measure()
         {T}
         """),
+    "j-repo.md": md(f"""
+        ---
+        slug: repo
+        title: Quoting the repository
+        ---
+        {T}rust repo:crates/api/src/error.rs
+        let status = match &self {{
+            AppError::NotFound => StatusCode::NOT_FOUND,
+            AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }};
+        {T}
+
+        {T}rust repo:crates/api/src/error.rs
+        let status = match &self {{
+            AppError::NotFound => StatusCode::NOT_FOUND,
+            AppError::Internal(_) => StatusCode::BAD_GATEWAY,
+        }};
+        {T}
+
+        {T}ts repo:web/src/lib/api.ts
+        export async function post(path: string, body: unknown): Promise<Response> {{
+        {T}
+
+        {T}ts
+        not checked: no repo word, not rust or go
+        {T}
+
+        {T}rust repo:../outside.rs
+        pub fn outside() {{}}
+        {T}
+
+        {T}rust repo:/etc/hostname
+        x
+        {T}
+
+        {T}rust repo:link.rs
+        pub fn outside() {{}}
+        {T}
+
+        {T}rust repo:target/debug/x.rs
+        pub fn built() {{}}
+        {T}
+
+        {T}rust repo:crates/api/src/missing.rs
+        x
+        {T}
+
+        {T}rust fragment repo:crates/api/src/error.rs
+        x
+        {T}
+
+        {T}quiz
+        - q: |-
+            Which header does this send?
+
+            {T}ts repo:web/src/lib/api.ts
+            return fetch(path, {{ method: "POST", headers: {{ "x-csrf": csrf() }}, body: JSON.stringify(body) }});
+            {T}
+          options: ["a", "b"]
+          answer: 0
+          explanation: Because.
+        {T}
+        """),
     "e-stale.md": md(f"""
         ---
         slug: stale
@@ -238,6 +301,26 @@ LESSONS = {
             {T}
         {T}
         """),
+}
+
+REPO_FILES = {
+    "crates/api/src/error.rs": md("""
+        impl IntoResponse for AppError {
+            fn into_response(self) -> Response {
+                let status = match &self {
+                    AppError::NotFound => StatusCode::NOT_FOUND,
+                    AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                };
+                (status, self.to_string()).into_response()
+            }
+        }
+        """),
+    "web/src/lib/api.ts": md("""
+        export async function post(path: string, body: unknown): Promise<Response> {
+          return fetch(path, { method: "POST", headers: { "x-csrf": token() }, body: JSON.stringify(body) });
+        }
+        """),
+    "target/debug/x.rs": "pub fn built() {}\n",
 }
 
 EXAMPLES = {
@@ -356,7 +439,13 @@ class CheckCodeBlocks(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text)
         cache = pathlib.Path(os.environ.get("CODE_BLOCKS_CACHE") or ROOT / "target" / "code-blocks")
-        cls.report = ccb.check(content, examples, cache, [], require=True)
+        repo = cls.tmp / "repo"
+        for rel_path, text in REPO_FILES.items():
+            (repo / rel_path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel_path).write_text(text)
+        (cls.tmp / "outside.rs").write_text("pub fn outside() {}\n")
+        (repo / "link.rs").symlink_to(cls.tmp / "outside.rs")
+        cls.report = ccb.check(content, examples, cache, [], require=True, repo_root=repo)
         cls.problems = {}
         for lesson in cls.report.lessons:
             cls.problems[lesson.path.name] = [
@@ -415,6 +504,32 @@ class CheckCodeBlocks(unittest.TestCase):
         self.assertIn("go fails block fails only because example.com/nope is not a dependency", found[0])
         self.assertIn("h-go-missing.md:17:2: declared and not used: x", found[1])
 
+    def test_repo_quotes(self):
+        found = sorted(self.problems["j-repo.md"], key=lambda p: int(p.split(":")[0]))
+        lesson = next(x for x in self.report.lessons if x.path.name == "j-repo.md")
+        # Every block with a `repo:` word, in any language, and no other ts block.
+        self.assertEqual([(b.lang, b.repo) for b in lesson.blocks],
+                         [("rust", "crates/api/src/error.rs"), ("rust", "crates/api/src/error.rs"),
+                          ("ts", "web/src/lib/api.ts"), ("rust", "../outside.rs"), ("rust", "/etc/hostname"),
+                          ("rust", "link.rs"), ("rust", "target/debug/x.rs"), ("rust", "crates/api/src/missing.rs"),
+                          ("ts", "web/src/lib/api.ts")])
+        self.assertEqual(len(found), 8, found)
+        stale, outside, absolute, link, target, missing, both, quiz = found
+        self.assertTrue(stale.startswith("12: rust repo:crates/api/src/error.rs block is no longer an excerpt"), stale)
+        self.assertIn("the quoted file has changed", stale)
+        self.assertIn("error.rs:3 (3 of 4 lines match)", stale)
+        self.assertIn("block:   '    AppError::Internal(_) => StatusCode::BAD_GATEWAY,'", stale)
+        self.assertIn("example: '    AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,'", stale)
+        self.assertIn("without `..`", outside)
+        self.assertIn("without `..`", absolute)
+        self.assertIn("outside the repository", link)
+        self.assertIn("target/, which is not source", target)
+        self.assertIn("no such file in the repository", missing)
+        self.assertIn("cannot also be `fails` or `fragment`", both)
+        self.assertIn("ts repo:web/src/lib/api.ts block in quiz question 1 (q) is no longer an excerpt", quiz)
+        # The matching rust and ts quotes pass, are counted, and are not compiled.
+        self.assertEqual(self.report.stats["repo"], 2)
+
     def test_a_stale_example_file_is_an_error(self):
         p = self.only("e-stale.md")
         self.assertIn("unused.go is stale", p)
@@ -435,11 +550,15 @@ class CheckCodeBlocks(unittest.TestCase):
         self.assertIn("g-quiz.md:14:", p)
 
     def test_info_strings(self):
-        self.assertEqual(ccb.classify("rust"), ("rust", "", None))
-        self.assertEqual(ccb.classify("go fails"), ("go", "fails", None))
+        self.assertEqual(ccb.classify("rust"), ("rust", "", None, None))
+        self.assertEqual(ccb.classify("go fails"), ("go", "fails", None, None))
+        self.assertEqual(ccb.classify("ts repo:web/a.ts"), ("ts", "", "web/a.ts", None))
         self.assertIsNone(ccb.classify("python"))
-        self.assertIsNotNone(ccb.classify("rust ignore")[2])
-        self.assertIsNotNone(ccb.classify("rust fails fragment")[2])
+        self.assertIsNone(ccb.classify("ts"))
+        self.assertIsNotNone(ccb.classify("rust ignore")[3])
+        self.assertIsNotNone(ccb.classify("rust fails fragment")[3])
+        self.assertIsNotNone(ccb.classify("rust fails repo:a.rs")[3])
+        self.assertIsNotNone(ccb.classify("rust repo:a.rs repo:b.rs")[3])
 
 
 class Excerpts(unittest.TestCase):
