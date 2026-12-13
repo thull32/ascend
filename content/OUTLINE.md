@@ -673,8 +673,14 @@ Module `06-tooling-and-production` "Tooling, performance and production"
 4. unsafe-and-ffi — What `unsafe` permits and what it does not, soundness, safety comments, Miri, keeping unsafe behind a safe interface
 5. shipping-binaries — Static linking, container images, cross-compilation, panic strategy, binary size
 
-Capstone (on the learner's machine, starter repository and test suite): a job-queue HTTP service with axum,
-sqlx on Postgres and tracing, built in milestones.
+Module `07-capstone` "Capstone: a job queue in production Rust" (on the learner's machine: `capstones/` holds
+the specification, the conformance suite, and a starter and a reference with axum, sqlx on Postgres and tracing)
+1. the-brief — The contract, the setup, the five milestones, how to use the reference, what done means
+2. domain-and-errors — Milestone 1: the job state machine, limits as types, backoff and the error type, with no I/O
+3. the-http-api — Milestone 2: every endpoint on an in-memory store, extractors, one place that maps errors, `oneshot` tests
+4. the-postgres-store — Milestone 3: migrations, transactions, `SKIP LOCKED` claims, idempotency keys, a timeout on every query
+5. the-worker-and-shutdown — Milestone 4: bounded concurrency, heartbeats, cancellation, graceful shutdown of both binaries
+6. production-readiness — Milestone 5: logs, metrics, configuration, readiness, a small image, a load test and a profile
 
 ### Track `17-go` → slug `go` "Go, Idiomatically" (icon: terminal, elective)
 
@@ -718,8 +724,14 @@ Module `06-performance-and-production` "Performance and production"
 3. shipping-go-binaries — Static binaries, cross-compilation, build tags, version stamping, small images, `go:embed`
 4. reading-and-reviewing-go — A review checklist drawn from Go Code Review Comments and the Google style decisions; reading a large Go codebase
 
-Capstone (on the learner's machine, starter repository and test suite): the same job-queue HTTP service with
-`net/http`, pgx and sqlc on Postgres and `slog`, built in milestones.
+Module `07-capstone` "Capstone: a job queue in production Go" (on the learner's machine: `capstones/` holds
+the specification, the conformance suite, and a starter and a reference with `net/http`, pgx on Postgres and `slog`)
+1. the-brief — The contract, the setup, the five milestones, how to use the reference, what done means
+2. domain-and-errors — Milestone 1: the job state machine, validation, backoff and the error taxonomy, with no I/O
+3. the-http-api — Milestone 2: every endpoint on an in-memory store, strict decoding, one place that maps errors, `httptest`
+4. the-postgres-store — Milestone 3: migrations, transactions, `SKIP LOCKED` claims, idempotency keys, a deadline on every query
+5. the-worker-and-shutdown — Milestone 4: bounded concurrency, heartbeats, cancellation, graceful shutdown of both binaries
+6. production-readiness — Milestone 5: logs, metrics, configuration, readiness, a small image, a load test and a profile
 
 ## Practice problems — the Ascend 150
 

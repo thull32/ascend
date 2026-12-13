@@ -128,6 +128,8 @@ see, and `make builder` all read them. To move to a new release:
    job builds the builder and compiles a Rust and a Go exercise through it.
 
 The repository's own code follows `stable` in CI and the Rust of the root `Dockerfile`, independently.
+The capstones (`capstones/`) follow neither: CI checks them with the versions their own `go.mod` (`go`
+line) and `Cargo.toml` (`rust-version`) declare, so bumping the pins does not move them.
 
 **First deploy** (the change that adds the builder):
 

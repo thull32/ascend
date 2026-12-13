@@ -141,6 +141,9 @@ grader.) Blocks are compiled natively against the lesson manifests in `solutions
 `solutions/examples/go/`, which are a superset of what exercises may use, so lesson code is written as
 a reader would write it on their own machine (`#[tokio::main]` on the default multi-threaded runtime, a
 real `TcpListener`). If a lesson needs a crate or module that is not in the manifest, add it there.
+Test code in blocks and example files (`#[cfg(test)]` modules, `#[test]` and `#[tokio::test]`
+functions, Go's `func TestX(t *testing.T)`) is compiled too, as the test build would compile it, and
+never run.
 
 A block passes in one of two ways:
 
@@ -174,6 +177,9 @@ Words after the language in the fence's info string change the check:
   Follow it with the compiler's real output in a `text` block.
 - ```` ```rust fragment ```` and ```` ```go fragment ```` — not checked. For a line or two quoted inside
   an argument (`defer t.Stop()`), never for code the reader is meant to learn from. Keep these rare.
+  Code that uses compile-time-checked query macros (`sqlx::query!` and its family) is a fragment
+  too: they need a database at build time, and the check never connects to one. Any output the
+  lesson shows for such code comes from a real build you ran, against a real database.
 
 Warnings do not fail a block (teaching code often has an unused variable), but do not show code a
 linter would flag unless that is the point being made. Output goes in a `text` block directly after
@@ -235,7 +241,9 @@ Fields that differ from the Python and JavaScript form:
   `cfg_attr` or a macro), and any staticcheck `//lint:ignore` or `//lint:file-ignore` directive in their
   Go, is itself a warning that fails the lint check, so neither a starter nor a solution may contain one.
   Attributes inside a dependency's macros and derives (`tokio::select!`, `#[derive(Deserialize)]`) are
-  theirs and are fine.
+  theirs and are fine. The usual case that needs care is a public trait with an `async fn`, which warns
+  (`async_fn_in_trait`): declare the method as `fn name(&self) -> impl Future<Output = T> + Send`, which
+  is what the lint recommends, and keep `async fn` in the implementations.
 - `forbid` (optional) is a list of `{pattern, message}`: a regular expression matched against the
   learner's file with comments removed (string literals are kept as written, so a rule can match an
   import path such as `"sync/atomic"`), and what to tell them when it matches. Patterns use the
@@ -286,6 +294,12 @@ Designing the gate for "Make it idiomatic":
   the behaviour (`a_missing_key_is_its_own_variant`, `TestStopsWhenContextIsCancelled`). Three to eight
   tests. A failing test should say what was expected: `assert_eq!` with both values, `t.Errorf("Load(%q)
   = %v, want %v", …)` in the Go convention (got before want).
+- **The verdict is deterministic.** The same code must get the same result every time. A test whose
+  outcome depends on which ready branch `select!` or `select` happens to pick, on map iteration order,
+  or on real time will record a learner's attempt as solved once and failed the next. Where a mistake
+  shows only some of the time, repeat the scenario inside the test until it shows every time (fifty
+  rounds under simulated time cost nothing), and confirm it: the reference solution passes 200 runs out
+  of 200 and the mistake fails 200 out of 200.
 - **A fixed solution must be warning-free.** Check the reference solution under the default lints plus
   the exercise's `lints`. Do not leave unrelated warnings in a starter (an unused import, a dead
   parameter) unless removing them is part of the task.
@@ -300,13 +314,23 @@ Designing the gate for "Make it idiomatic":
   standard library, `golang.org/x/sync`, `github.com/google/go-cmp`. Anything else is a compile error
   for the learner.
 - **What the sandbox cannot do.** Tests run as WebAssembly (WASI) with no operating-system threads, no
-  sockets, no files, no environment and no subprocesses. So:
+  real sockets (nothing outside the test's own process can be reached), no files, no environment and no
+  subprocesses. So:
   - Rust: no `std::thread::spawn`, no rayon, no multi-threaded Tokio runtime. `#[tokio::test]` (current
     thread) works, as do `tokio::spawn`, channels, `select!`, timeouts and `#[tokio::test(start_paused =
-    true)]` for time. Test axum handlers with `tower::ServiceExt::oneshot`, not a listening server.
+    true)]` for time. Test axum handlers with `tower::ServiceExt::oneshot`, not a listening server:
+    `std::net` fails with "operation not supported on this platform", and the blessed crates have no
+    `tokio::net` and no `axum::serve`.
   - Go: goroutines, channels, `select`, `context`, `sync` and timers all work, on one processor. There
-    is no race detector. Test handlers with `httptest.NewRecorder`, not `httptest.NewServer`. No
-    `t.TempDir`, no `os.Getenv`.
+    is no race detector. No `t.TempDir`, no `os.Getenv`.
+  - Go's `net` package is an in-process network here (`net/net_fake.go` in the Go source): between the
+    goroutines of one test, `httptest.NewServer` (and Go 1.27's `httptest.NewTestServer`), `net.Listen`
+    with `net.Dial`, and `net.Pipe` all work, with a real `http.Client`, read deadlines and client
+    timeouts (simulated inside a `synctest` bubble). Anything else fails at once: a host name fails its
+    DNS lookup, and an address nothing in the test listens on is refused. Test a handler on its own with
+    `httptest.NewRecorder`, which is shorter; when the exercise is about the client side (timeouts,
+    retries, closing the body), start an `httptest.NewServer` and call it with a real client. Never
+    depend on the outside world.
   - Each test runs in a fresh process, so tests cannot share state, and a test that deadlocks or loops
     only fails itself. The learner sees everything a failing test printed.
   - There is one processor. A data race that is flaky on a laptop is deterministic here: it either

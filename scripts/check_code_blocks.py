@@ -53,15 +53,23 @@ reported with its first differing line.
 Compiling is native and batched: every block and example file needing a
 compiler becomes a target of one generated Cargo project (one `cargo check
 --examples --keep-going` run) or a directory of one generated Go module (one
-`go list` and one `go build`). Both live in a persistent cache directory
+`go list` and one `go build -o /dev/null`). Both live in a persistent cache directory
 (default target/code-blocks, or --cache-dir, or $CODE_BLOCKS_CACHE) holding
 their own CARGO_HOME, GOMODCACHE and GOCACHE; targets are named by a hash of
 their code, so a second run recompiles only what changed. Dependencies come
 from solutions/examples/rust/{Cargo.toml,Cargo.lock} and
 solutions/examples/go/{go.mod,go.sum}: fetched with the network the first
 time (or when a lockfile changes), offline after that (`cargo --offline
---locked`, GOPROXY=off, -mod=readonly). Warnings never fail a block:
-RUSTFLAGS and similar are cleared for the run.
+--locked`, GOPROXY=off, -mod=readonly). Rust test code (#[cfg(test)],
+#[test] and the like: RUST_TEST_CODE) exists only in test mode, so a block or
+file with some is checked a second time, `cargo check --profile test` (never
+run); Go test functions are ordinary code to `go build`, since every unit is
+written as x.go, never *_test.go. Warnings never fail a block:
+RUSTFLAGS and similar are cleared for the run. Nothing touches a database:
+every toolchain run gets this process's environment without database URLs and
+secret-looking variables (SECRET_SUFFIXES) and with SQLX_OFFLINE=true, so
+sqlx's query macros never connect, whatever a `.env` says; code using them
+cannot compile here and is reported as needing to be a `fragment`.
 
 Toolchains: lesson code is compiled with what learners' code is compiled
 with in production, the Rust and Go pinned in crates/builder/toolchain/
@@ -131,6 +139,15 @@ OPEN = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
 SPECIAL_OPEN = re.compile(r"^```(exercise|quiz|viz)\b")
 SPECIAL_CLOSE = re.compile(r"^```[ \t]*$")
 RUST_MAIN = re.compile(r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+main\s*\(")
+# Rust test code, which only a test-mode compile sees: an attribute whose last
+# path segment names a test (#[test], #[tokio::test(..)], #[sqlx::test],
+# #[rstest], #[test_case(..)]), #[should_panic], or cfg(test) in any form
+# (#[cfg(test)], #[cfg_attr(test, ..)], cfg!(test)). Generous on purpose: a
+# false hit costs one test-mode compile of code that has none.
+RUST_TEST_CODE = re.compile(
+    r"#!?\[\s*(?:\w+\s*::\s*)*(?:\w*test\w*|should_panic)\b"
+    r"|\bcfg(?:_attr)?!?\s*\([^)]*\btest\b"
+)
 GO_PACKAGE = re.compile(r"(?m)^package\s+\w+")
 # rustc's wording for a crate it cannot find (2024 edition, 1.98).
 RUST_MISSING_CRATE = re.compile(
@@ -140,6 +157,12 @@ GO_MISSING_PACKAGE = re.compile(
     r"(?:no required module provides package|cannot find module providing package) ([^\s;:]+)"
     r"|package ([^\s;:]+) is not in std"
 )
+# Dropped from every toolchain's environment (toolchain_env): DATABASE_URL,
+# TEST_DATABASE_URL, tokens, keys, passwords (PGPASSWORD too).
+SECRET_SUFFIXES = ("_URL", "_TOKEN", "_KEY", "_SECRET", "PASSWORD")
+# sqlx's query macros under SQLX_OFFLINE=true with no query cache
+# (sqlx-macros-core 0.9, src/query/mod.rs).
+SQLX_OFFLINE_ERROR = "`SQLX_OFFLINE=true` but there is no cached data for this query"
 
 
 def rel(path: pathlib.Path) -> str:
@@ -462,13 +485,16 @@ class Unit:
     code: str
     name: str = ""
     lib: bool = False
+    tests: bool = False  # Rust with test code (RUST_TEST_CODE): compiled in test mode too
     # Filled in by the compiler pass.
-    status: str = "pending"  # ok | errors | missing | crash | skipped
+    status: str = "pending"  # ok | errors | missing | database | crash | skipped
     messages: list[str] = dataclasses.field(default_factory=list)  # rendered errors, generated paths
     missing: set[str] = dataclasses.field(default_factory=set)  # crates / packages not provided
+    test_messages: list[str] = dataclasses.field(default_factory=list)  # errors in test mode, when "ok"
 
     def __post_init__(self) -> None:
         self.lib = self.lang == "rust" and not RUST_MAIN.search(self.code)
+        self.tests = self.lang == "rust" and RUST_TEST_CODE.search(self.code) is not None
         h = hashlib.sha1(f"{self.lang}\0{self.lib}\0{self.code}".encode()).hexdigest()[:16]
         self.name = f"b_{h}"
 
@@ -506,6 +532,17 @@ def toml_key(k: str) -> str:
     return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k)
 
 
+def toolchain_env() -> dict:
+    """What every cargo, rustc and go run (and the build scripts and macros
+    they run) starts from: this process's environment without the variables
+    ending in SECRET_SUFFIXES, and with SQLX_OFFLINE=true. sqlx's query macros
+    then read only a query cache (none here) and never connect; a variable set
+    here wins over a `.env` (sqlx-macros-core 0.9.0, src/query/metadata.rs)."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().endswith(SECRET_SUFFIXES)}
+    env["SQLX_OFFLINE"] = "true"
+    return env
+
+
 def pinned(name: str) -> str:
     """A pinned version: crates/builder/toolchain/rust-version or go-version."""
     return (PINNED / name).read_text().strip()
@@ -516,7 +553,7 @@ def rust_bin(version: str) -> pathlib.Path | None:
     rustup has it (never installing it), else the one of the cargo on PATH."""
     if rustup := shutil.which("rustup"):
         r = subprocess.run([rustup, "which", "--toolchain", version, "cargo"], capture_output=True, text=True,
-                           env=dict(os.environ, RUSTUP_AUTO_INSTALL="0"), check=False)
+                           env=dict(toolchain_env(), RUSTUP_AUTO_INSTALL="0"), check=False)
         if r.returncode == 0 and r.stdout.strip():
             return pathlib.Path(r.stdout.strip()).parent
     cargo = shutil.which("cargo")
@@ -540,12 +577,14 @@ class Rust:
         self.dir = cache / "rust"
         self.manifest = examples_root / "rust" / "Cargo.toml"
         self.bin = bin_dir
-        env = {k: v for k, v in os.environ.items()}
+        env = toolchain_env()
         for k in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC_WRAPPER",
                   "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL"):
             env.pop(k, None)
+        # SQLX_OFFLINE_DIR: the generated project's own query cache, which
+        # never exists, so a `.env` cannot point sqlx's macros at another.
         env.update(CARGO_HOME=str(cache / "cargo-home"), CARGO_TARGET_DIR=str(self.dir / "target"),
-                   CARGO_TERM_COLOR="never")
+                   CARGO_TERM_COLOR="never", SQLX_OFFLINE_DIR=str(self.dir / ".sqlx"))
         if bin_dir is not None:
             # The toolchain's own rustc, whatever PATH or a rustup override says.
             env.update(PATH=f"{bin_dir}{os.pathsep}{env.get('PATH', '')}", RUSTC=str(bin_dir / "rustc"))
@@ -605,23 +644,7 @@ class Rust:
         self.project(units)
         if err := self.fetch():
             return err
-        cmd = [self.cargo, "check", "--examples", "--keep-going", "--message-format=json", "--offline", "--locked",
-               "--manifest-path", str(self.dir / "Cargo.toml")]
-        r = run(cmd, self.dir, self.env, COMPILE_TIMEOUT)
-        built: set[str] = set()
-        errors: dict[str, list[dict]] = {}
-        for line in r.stdout.splitlines():
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            name = (msg.get("target") or {}).get("name")
-            if msg.get("reason") == "compiler-artifact" and name:
-                built.add(name)
-            elif msg.get("reason") == "compiler-message" and name:
-                m = msg["message"]
-                if m["level"].startswith("error") and not m["message"].startswith("aborting due to"):
-                    errors.setdefault(name, []).append(m)
+        r, built, errors = self.cargo_check(["--examples"])
         for name, us in by_name.items():
             for u in us:
                 if name in errors:
@@ -640,6 +663,9 @@ class Rust:
                     own = f"blocks/{name}.rs"
                     if u.missing:
                         u.status = "missing"
+                    elif any(SQLX_OFFLINE_ERROR in d["message"] for d in diags):
+                        # Reported at sqlx's own source, not this code's.
+                        u.status = "database"
                     elif any(s["file_name"] == own for d in diags for s in d["spans"]):
                         u.status = "errors"
                     else:
@@ -651,7 +677,41 @@ class Rust:
                 else:
                     u.status = "crash"
                     u.messages = [f"cargo did not compile this target (exit {r.returncode}):\n{r.stderr.strip()[-2000:]}"]
+        # Test code (#[cfg(test)], #[test], ...) is compiled only with cfg(test)
+        # on, so code that has some and compiled is checked again in test mode
+        # (`--profile test`; never run). Only errors count, as above.
+        tested = sorted({u.name for u in units if u.tests and u.status == "ok"})
+        if tested:
+            r, built, errors = self.cargo_check(["--profile", "test", *[a for n in tested for a in ("--example", n)]])
+            for name in tested:
+                for u in by_name[name]:
+                    if name in errors:
+                        u.test_messages = [d["rendered"] or d["message"] for d in errors[name]]
+                    elif name not in built:
+                        u.test_messages = [f"cargo did not compile this target in test mode (exit {r.returncode}):\n"
+                                           f"{r.stderr.strip()[-2000:]}"]
         return None
+
+    def cargo_check(self, args: list[str]) -> tuple[subprocess.CompletedProcess, set[str], dict[str, list[dict]]]:
+        """One `cargo check` of the generated project: the targets it built, and each target's errors."""
+        cmd = [self.cargo, "check", *args, "--keep-going", "--message-format=json", "--offline", "--locked",
+               "--manifest-path", str(self.dir / "Cargo.toml")]
+        r = run(cmd, self.dir, self.env, COMPILE_TIMEOUT)
+        built: set[str] = set()
+        errors: dict[str, list[dict]] = {}
+        for line in r.stdout.splitlines():
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            name = (msg.get("target") or {}).get("name")
+            if msg.get("reason") == "compiler-artifact" and name:
+                built.add(name)
+            elif msg.get("reason") == "compiler-message" and name:
+                m = msg["message"]
+                if m["level"].startswith("error") and not m["message"].startswith("aborting due to"):
+                    errors.setdefault(name, []).append(m)
+        return r, built, errors
 
     @staticmethod
     def remap(text: str, unit: Unit, path: str, offset: int) -> str:
@@ -668,7 +728,7 @@ class Go:
     def __init__(self, cache: pathlib.Path, examples_root: pathlib.Path) -> None:
         self.dir = cache / "go" / "module"
         self.manifest = examples_root / "go"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GO") or k in ("GOPROXY", "GOROOT")}
+        env = {k: v for k, v in toolchain_env().items() if not k.startswith("GO") or k in ("GOPROXY", "GOROOT")}
         env.update(GOMODCACHE=str(cache / "go" / "modcache"), GOCACHE=str(cache / "go" / "build"),
                    GOFLAGS="-mod=readonly -modcacherw", GOWORK="off", GOTOOLCHAIN="local", GOENV="off",
                    CGO_ENABLED="0", GO111MODULE="on")
@@ -727,7 +787,11 @@ class Go:
                 u.status = "missing" if u.missing else "errors"
         if not clean:
             return None
-        r = run(["go", "build", *[f"./{n}" for n in clean]], self.dir, self.offline, COMPILE_TIMEOUT)
+        # `-o /dev/null` discards every result. Without it, one main package
+        # alone is written to ./b_<hash>, its own directory, and go build
+        # refuses ("build output ... already exists and is a directory").
+        r = run(["go", "build", "-o", os.devnull, *[f"./{n}" for n in clean]], self.dir, self.offline,
+                COMPILE_TIMEOUT)
         current = None
         per: dict[str, list[str]] = {}
         for line in r.stderr.splitlines():
@@ -805,7 +869,7 @@ def check(content: pathlib.Path, examples_root: pathlib.Path, cache: pathlib.Pat
     lessons, errors = discover(content, only)
     notices: list[str] = []
     stats = {"lessons": len(lessons), "blocks": 0, "compiled": 0, "excerpts": 0, "fails": 0, "fragments": 0,
-             "examples": 0, "repo": 0}
+             "examples": 0, "repo": 0, "tests": 0}
     tasks: list[Task] = []
 
     quoted: dict[pathlib.Path, Example] = {}
@@ -959,9 +1023,12 @@ def judge(t: Task, compiler, stats: dict[str, int]) -> None:
     if u.status == "skipped":
         return
     what = t.block.label if t.block else f"example file {t.path}"
-    msgs = [ln for m in u.messages[:1] for ln in first_lines(compiler.remap(m, u, t.path, t.offset))]
-    if len(u.messages) > 1:
-        msgs.append(f"(and {len(u.messages) - 1} more error(s))")
+
+    def shown(messages: list[str]) -> list[str]:
+        out = [ln for m in messages[:1] for ln in first_lines(compiler.remap(m, u, t.path, t.offset))]
+        return out + ([f"(and {len(messages) - 1} more error(s))"] if len(messages) > 1 else [])
+
+    msgs = shown(u.messages)
     line = t.line
     if u.status == "crash":
         lesson.problem(line, f"{what}: the toolchain failed, not the code", msgs)
@@ -972,6 +1039,12 @@ def judge(t: Task, compiler, stats: dict[str, int]) -> None:
         verb = "fails only because" if t.expect_fail else "does not compile because"
         lesson.problem(line, f"{what} {verb} {names} is not a dependency in {manifest}", msgs)
         return
+    if u.status == "database":
+        fix = "mark the block `fragment`" if t.block else "show the code in a `fragment` block, not an example file"
+        lesson.problem(line, f"{what} uses sqlx's compile-time-checked query macros, which need a database at build"
+                             f" time, and this check never connects to one: {fix}, with the output the lesson shows"
+                             " taken from a real build", msgs)
+        return
     if t.expect_fail:
         if u.status == "ok":
             extra = [] if t.example else t.nearest
@@ -980,8 +1053,14 @@ def judge(t: Task, compiler, stats: dict[str, int]) -> None:
             stats["fails"] += 1
         return
     if u.status == "ok":
+        if u.test_messages:
+            lesson.problem(line, f"{what} compiles, but its test code does not (compiled in test mode, as"
+                                 " `cargo test` would, never run)", shown(u.test_messages))
+            return
         if t.block:
             stats["compiled"] += 1
+        if u.tests:
+            stats["tests"] += 1
         return
     if t.block:
         msg = f"{what} does not compile on its own and is not an excerpt of an example file"
@@ -1032,7 +1111,7 @@ def main(argv: list[str] | None = None) -> int:
     s = report.stats
     print(f"{s['lessons']} lessons, {s['blocks']} blocks: {s['compiled']} compiled, {s['excerpts']} excerpts matched,"
           f" {s['fails']} fails verified, {s['repo']} repo excerpts, {s['fragments']} fragments;"
-          f" {s['examples']} example files;"
+          f" {s['examples']} example files; {s['tests']} with test code, compiled in test mode too;"
           f" {len(problems)} problems")
     return 1 if problems else 0
 

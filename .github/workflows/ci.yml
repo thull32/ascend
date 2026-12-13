@@ -175,6 +175,12 @@ jobs:
       # The crates lesson code blocks compile against (scripts/check_code_blocks.py).
       - name: Audit the lesson examples' crates (RustSec)
         run: cargo audit --file solutions/examples/rust/Cargo.lock
+      # The capstones' Rust reference and starter (capstones/rust), which
+      # learners build on their own machines.
+      - name: Audit the Rust capstone reference's crates (RustSec)
+        run: cargo audit --file capstones/rust/reference/Cargo.lock
+      - name: Audit the Rust capstone starter's crates (RustSec)
+        run: cargo audit --file capstones/rust/starter/Cargo.lock
 
   problems:
     name: Practice problems and quizzes
@@ -363,3 +369,101 @@ jobs:
             web/test-results
             server.log
             builder.log
+
+  capstones:
+    # The capstones (capstones/): a specification, a conformance suite, and a
+    # reference and a starter in Go and in Rust that learners build on their
+    # own machines. Nothing above builds them (they are outside the Cargo
+    # workspace and the server image), so without this job a reference could
+    # drift from the spec or the suite unnoticed. capstones/ci.sh is the whole
+    # check, the same one `make capstones` runs locally.
+    # The four jobs above are required status checks in main's branch
+    # protection; keep this name unlike theirs.
+    name: Capstones (references, conformance, starters)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: jobq
+          POSTGRES_PASSWORD: jobq
+          POSTGRES_DB: jobq
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U jobq" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # ci.sh gives each language a database of its own: this one's name with
+      # _go and _rust appended (created below).
+      DATABASE_URL: postgres://jobq:jobq@127.0.0.1:5432/jobq
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The toolchains the capstones' own manifests declare (rust-version in
+      # Cargo.toml, the go line in go.mod), not the sandbox's pins in
+      # crates/builder/toolchain: a learner builds these with whatever Rust and
+      # Go they have, and the manifests (and capstones/README.md) promise that
+      # those versions or newer work. CI holds them to the oldest they promise,
+      # the one a newer toolchain's compatibility guarantees cover; a new
+      # stable release cannot turn this job red without a commit, and the
+      # versions move when someone bumps the manifests. The starters must
+      # declare the same as the references, so one toolchain checks both.
+      - name: Toolchains the capstones declare
+        id: declared
+        run: |
+          rust_version() { sed -n 's/^rust-version = "\(.*\)"$/\1/p' "capstones/rust/$1/Cargo.toml"; }
+          go_version() { awk '$1 == "go" { print $2 }' "capstones/go/$1/go.mod"; }
+          rust=$(rust_version reference) go=$(go_version reference)
+          echo "Rust $rust, Go $go"
+          [[ -n "$rust" && "$(rust_version starter)" == "$rust" ]] ||
+            { echo "::error::capstones/rust: the reference and starter must declare the same rust-version"; exit 1; }
+          [[ -n "$go" && "$(go_version starter)" == "$go" ]] ||
+            { echo "::error::capstones/go: the reference and starter must declare the same go version"; exit 1; }
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+      # The same mechanism as the Rust job's pinned toolchain, made the default
+      # for every later step (the capstones have no rust-toolchain.toml).
+      - name: Install that Rust
+        run: |
+          rustup toolchain install "${{ steps.declared.outputs.rust }}" --profile minimal -c clippy -c rustfmt --no-self-update
+          echo "RUSTUP_TOOLCHAIN=${{ steps.declared.outputs.rust }}" >> "$GITHUB_ENV"
+      # Module and build caches keyed on the capstones' own go.sum files (and
+      # the Go version), so never the Rust job's.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.declared.outputs.go }}
+          cache-dependency-path: |
+            capstones/go/reference/go.sum
+            capstones/go/starter/go.sum
+      # Both projects' target directories and the cargo registry, keyed on
+      # their own Cargo.lock and Cargo.toml, the Rust version and this job's
+      # id, so never the Rust job's cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            capstones/rust/reference -> target
+            capstones/rust/starter -> target
+      # The conformance suite is standard-library Python; 3.11 is the oldest
+      # the capstones' README promises.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      # ci.sh drops and recreates these itself when psql is on PATH (the
+      # runner's client is older than the server, which is fine for DROP and
+      # CREATE DATABASE); creating them here with the service's own psql means
+      # the job does not depend on the runner image shipping a client.
+      - name: Create the capstones' databases
+        run: >-
+          docker exec "${{ job.services.postgres.id }}" psql -U jobq -d jobq -v ON_ERROR_STOP=1
+          -c 'CREATE DATABASE jobq_go' -c 'CREATE DATABASE jobq_rust'
+      - name: capstones/ci.sh (Go and Rust)
+        env:
+          # Outside the checkout, where upload-artifact's hidden-file rule
+          # cannot skip them (the default is capstones/.ci-logs).
+          CAPSTONES_LOG_DIR: ${{ runner.temp }}/capstones-logs
+        run: capstones/ci.sh go rust
+      # Every step's log and each reference server's log.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capstones-logs
+          path: ${{ runner.temp }}/capstones-logs
