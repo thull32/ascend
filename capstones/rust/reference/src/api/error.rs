@@ -115,8 +115,8 @@ impl IntoResponse for ApiError {
 /// Answers a request whose handler panicked, for `CatchPanicLayer`. A panic
 /// is a bug: the client gets a 500 with the fixed message, and `observe` logs
 /// the panic's message, location and backtrace once, from the response's
-/// report. (The location and backtrace come from the panic hook that
-/// `telemetry` installs; without it, the message alone.)
+/// report. (The location and backtrace come from the panic hook that `main`
+/// installs, `telemetry::install_panic_hook`; without it, the message alone.)
 pub(super) fn panicked(payload: Box<dyn Any + Send + 'static>) -> Response {
     let message = match payload.downcast::<String>() {
         Ok(message) => *message,

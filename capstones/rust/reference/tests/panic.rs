@@ -97,8 +97,16 @@ fn get(uri: &str) -> Request<Body> {
 async fn a_panicking_handler_is_a_500_logged_once() {
     telemetry::install_panic_hook();
     let logs = Captured::default();
-    let _subscriber =
-        tracing::subscriber::set_default(telemetry::subscriber(LevelFilter::INFO, logs.clone()));
+    // `telemetry::init`'s settings, writing to memory instead of stdout.
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(LevelFilter::INFO)
+        .flatten_event(true)
+        .with_current_span(true)
+        .with_span_list(false)
+        .with_writer(logs.clone())
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
     let app = api::router(Panicking, CancellationToken::new());
     let mut req = get(&format!("/v1/jobs/{}", JobId::new()));
     req.headers_mut()
