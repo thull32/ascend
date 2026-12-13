@@ -1,0 +1,4 @@
+=== RUN   TestFailsAnAssertion
+    exercise_test.go:31: Add(2, 2) = 4, want 5
+--- FAIL: TestFailsAnAssertion (0.00s)
+FAIL

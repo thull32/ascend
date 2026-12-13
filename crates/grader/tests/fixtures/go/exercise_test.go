@@ -32,6 +32,22 @@ func TestFailsAnAssertion(t *testing.T) {
 	}
 }
 
+func TestLogs(t *testing.T) {
+	fmt.Println("learner output")
+	t.Log("a note from the test")
+	t.Logf("Add(2, 3) = %d", Add(2, 3))
+}
+
+func TestSubtests(t *testing.T) {
+	for _, c := range []struct{ a, b, want int }{{1, 1, 2}, {2, 2, 5}} {
+		t.Run(fmt.Sprintf("%d+%d", c.a, c.b), func(t *testing.T) {
+			if got := Add(c.a, c.b); got != c.want {
+				t.Errorf("Add(%d, %d) = %d, want %d\nsecond line", c.a, c.b, got, c.want)
+			}
+		})
+	}
+}
+
 func TestPanics(t *testing.T) {
 	_ = Nth([]int{1, 2, 3}, 7)
 }

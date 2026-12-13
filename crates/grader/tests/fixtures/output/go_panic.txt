@@ -1,0 +1,19 @@
+=== RUN   TestPanics
+--- FAIL: TestPanics (0.00s)
+panic: runtime error: index out of range [7] with length 3 [recovered, repanicked]
+
+goroutine 7 [running]:
+testing.tRunner.func1.2({0x364c28, 0x494120})
+	/usr/local/go/src/testing/testing.go:2123 +0x20
+testing.tRunner.func1()
+	/usr/local/go/src/testing/testing.go:2126 +0x30
+panic({0x364c28, 0x494120})
+	/usr/local/go/src/runtime/panic.go:859 +0x1c
+exercise.Nth(...)
+	/build/exercise.go:16
+exercise.TestPanics(0x4fc488)
+	/build/exercise_test.go:52 +0x4
+testing.tRunner(0x4fc488, 0x374090)
+	/usr/local/go/src/testing/testing.go:2193 +0x12
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:2258 +0x54

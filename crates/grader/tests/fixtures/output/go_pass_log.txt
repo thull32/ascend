@@ -1,0 +1,6 @@
+=== RUN   TestLogs
+learner output
+    exercise_test.go:37: a note from the test
+    exercise_test.go:38: Add(2, 3) = 5
+--- PASS: TestLogs (0.00s)
+PASS
