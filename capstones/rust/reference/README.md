@@ -134,6 +134,14 @@ leases expire.
 event's fields at the top level, and the request span's `request_id` under `span`. Messages are
 constants and values are fields (`job_id`, `status`, `duration_ms`).
 
+**A handler's panic is a 500 like any other.** `CatchPanicLayer` sits inside `observe`, so a panic
+becomes a 500 `internal` response that `observe` sees, logs once from its report and counts, with
+the access log line as for every request. The report carries the panic's location and backtrace:
+the panic hook `telemetry` installs keeps them for a panic inside a request's span (instead of Rust's
+printout to stderr), and the panic net takes them on the same thread. A panic outside a request goes
+to Rust's default hook as before. `tests/panic.rs` checks it all, in a test binary of its own
+because it reads a subscriber's output.
+
 ## Dependencies
 
 `tokio`, `tokio-util` (`CancellationToken`, `TaskTracker`), `axum` (default features off),

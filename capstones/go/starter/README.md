@@ -142,7 +142,9 @@ test and a profile.
 - `internal/env/env.go`, and both mains: every variable read and validated at start-up, every
   problem reported at once.
 - `log/slog`'s JSON handler on stdout; `requestIDHandler` in `observe.go` puts the request id on
-  every record logged with the request's context; 5xx logged once, at level error.
+  every record logged with the request's context; 5xx logged once, at level error. A handler's
+  panic is one of those 5xx: `observe` recovers it and answers 500 `internal`, logs it once with
+  its value and stack, and still writes the access log line and counts the request.
 - Metrics with `github.com/prometheus/client_golang` on a registry of the Server's own, and
   `GET /metrics`; route labels are templates (`r.Pattern`), never paths.
 - `Dockerfile`: already written; check that `make image` builds and runs.

@@ -342,7 +342,8 @@ member named `level` (`debug`, `info`, `warn` or `error`, any case) and a messag
 handling a request carry the request id in a member named `request_id` (at the top level is best; the
 suite also finds it nested, so a span field works). Every request gets an **access log line** with its
 `request_id`, method, path, status and a member `duration_ms`: the time to serve it, in milliseconds,
-as a JSON number (fractions allowed: `0.42`). Every 5xx response is logged at
+as a JSON number (fractions allowed: `0.42`). That includes a request whose handler fails unexpectedly
+(a panic), which is answered 500 `internal` like any other unexpected failure. Every 5xx response is logged at
 level `error` with the underlying error's detail, under that request's id.
 
 ### Shutdown

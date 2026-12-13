@@ -120,6 +120,14 @@ request's context carries its `request_id`. Metrics with `prometheus/client_gola
 the Server's own rather than the global one, so each Server (each test) counts only its own
 requests; route labels come from `r.Pattern`, the template the mux matched, never the path.
 
+**A handler's panic is a 500 like any other.** `observe` recovers it (`serve`), answers 500 `internal`
+with the fixed message, logs it once through `writeError` with its value and stack, and then writes
+the access log line and counts the request, as for every request. net/http would recover it anyway,
+but only to drop the connection with a line on its own logger. Two panics are left alone: a
+handler's own `http.ErrAbortHandler`, a request to drop the connection, is passed on; and a panic
+after the response has started cannot become a 500, so the request is logged and the connection
+dropped the same way.
+
 ## Dependencies
 
 The standard library, plus `github.com/jackc/pgx/v5` (with `pgxpool`), `golang.org/x/sync`
