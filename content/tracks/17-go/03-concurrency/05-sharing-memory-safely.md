@@ -949,8 +949,8 @@ hints:
     	fmt.Println(s.Snapshot())
     }
     ```
-  options: ["Prints 1, after waiting for `SlowHit` to release the lock", "Prints 0, because the copy has an unlocked mutex", "Stops with `fatal error: all goroutines are asleep - deadlock!`", "Fails to compile, since a `Stats` holding a mutex cannot be copied"]
-  answer: 2
+  options: ["Prints 0, because the copy has an unlocked mutex", "Fails to compile, since a `Stats` holding a mutex cannot be copied", "Prints 1, after waiting for `SlowHit` to release the lock", "Stops with `fatal error: all goroutines are asleep - deadlock!`"]
+  answer: 3
   explanation: >-
     The value receiver copies Stats, mutex included, while SlowHit holds the lock, so the copy is locked and nobody will ever unlock it; once SlowHit returns, every goroutine is blocked. Copying a mutex compiles; go vet's copylocks check reports it. The fix is a pointer receiver, which locks the real mutex and waits the 10 ms.
 - q: |-
@@ -968,8 +968,8 @@ hints:
     	}
     })
     ```
-  options: ["Each goroutine recovers a panic and prints `recovered:`", "Some updates are lost, but the program finishes", "The process ends with `fatal error: concurrent map writes`", "It is safe: each map update is atomic"]
-  answer: 2
+  options: ["Each goroutine recovers a panic and prints `recovered:`", "The process ends with `fatal error: concurrent map writes`", "Some updates are lost, but the program finishes", "It is safe: each map update is atomic"]
+  answer: 1
   explanation: >-
     The runtime detects concurrent writes to a map and stops the process with a fatal error, which is not a panic: recover cannot catch it and deferred calls do not run. It does so because a concurrently written map can be internally corrupted. The check is best-effort, so a run that does not crash proves nothing either.
 - q: |-
@@ -986,8 +986,8 @@ hints:
     	s.last.Store(n) // another Record may have run between these two lines
     }
     ```
-  options: ["Store `last` before adding to `count`, so the time is never behind", "Put both fields under one mutex, locked in Record and in Snapshot", "Replace `atomic.Int64` with the older `atomic.AddInt64` functions", "Run the tests with `-race`, which will find the inconsistency"]
-  answer: 1
+  options: ["Store `last` before adding to `count`, so the time is never behind", "Run the tests with `-race`, which will find the inconsistency", "Put both fields under one mutex, locked in Record and in Snapshot", "Replace `atomic.Int64` with the older `atomic.AddInt64` functions"]
+  answer: 2
   explanation: >-
     Each field is race-free, but the invariant spans both, and only a lock over both keeps a reader from seeing one updated without the other; measured, 14 to 24% of snapshots disagreed. Reordering the stores moves the window rather than closing it, and two writers can still store out of order. There is no data race, so -race reports nothing.
 - q: |-
@@ -1005,14 +1005,14 @@ hints:
     	}
     }
     ```
-  options: ["About half version 1 and half version 2", "Mostly version 1, with version 2 lagging slightly behind", "Only version 1, the value before the goroutine started", "A crash, from reading a half-written pointer"]
-  answer: 2
+  options: ["Only version 1, the value before the goroutine started", "About half version 1 and half version 2", "A crash, from reading a half-written pointer", "Mostly version 1, with version 2 lagging slightly behind"]
+  answer: 0
   explanation: >-
     Measured: version 1 in all 100 million reads. The compiler may assume there is no data race, and in a race-free program no one can observe stores from a loop that never synchronises, so it compiled publishPlain to an empty loop. A word-sized pointer does not tear on this hardware, which is why the race looks benign; with atomic.Pointer the reader saw both versions about equally.
 - q: >-
     A map of feature flags is read on every request (one lookup per read) and written once a minute. The service runs with GOMAXPROCS=4 and the flags are behind a sync.Mutex. A reviewer proposes switching to sync.RWMutex for the read-heavy workload. What does the measurement in this lesson suggest?
-  options: ["A large win, because readers no longer wait for each other", "Little or no gain, since each read is too short for readers to overlap", "A loss in every case, because RWMutex always costs more than Mutex", "A deadlock risk, because RWMutex cannot be used for maps"]
-  answer: 1
+  options: ["A large win, because readers no longer wait for each other", "A deadlock risk, because RWMutex cannot be used for maps", "Little or no gain, since each read is too short for readers to overlap", "A loss in every case, because RWMutex always costs more than Mutex"]
+  answer: 2
   explanation: >-
     With single-key reads, each RLock is an atomic update of a shared reader count, the same cache-line traffic a Mutex causes, so RWMutex was at best modestly faster at 4 goroutines (and slower in one run), and neither lock scaled. RWMutex paid off 5 to 10 times at 16 goroutines only when each read scanned 64 entries under the lock. For a grow-rarely, read-always map, sync.Map or an atomic.Pointer to an immutable map is the scalable option.
 ```

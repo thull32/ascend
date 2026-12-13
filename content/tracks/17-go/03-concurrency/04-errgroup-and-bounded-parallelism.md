@@ -1051,8 +1051,8 @@ hints:
     }
     fmt.Println(g.Wait(), ran.Load())
     ```
-  options: ["`boom 2`, because the failure stops the loop", "`boom 5`, because every queued task still starts", "`context canceled 5`, the last error returned", "`boom 1`, because the limit lets one task run"]
-  answer: 1
+  options: ["`boom 1`, because the limit lets one task run", "`boom 2`, because the failure stops the loop", "`context canceled 5`, the last error returned", "`boom 5`, because every queued task still starts"]
+  answer: 3
   explanation: >-
     The failure cancels ctx, but errgroup does not skip tasks: each later Go waits for the slot and then starts its function, which runs, sees the cancelled context and returns at once. Wait still returns the first error, boom; the later context.Canceled errors are dropped. That is why expensive set-up in a group task should come after a ctx.Err() check.
 - q: |-
@@ -1076,7 +1076,7 @@ hints:
     	return g.Wait()
     }
     ```
-  options: ["It returns an error starting `recovered:`, from the deferred recover", "Wait returns a PanicError that wraps the panic's value", "The process crashes with the panic and its stack", "The panic is lost and Wait returns nil"]
+  options: ["The panic is lost and Wait returns nil", "Wait returns a PanicError that wraps the panic's value", "The process crashes with the panic and its stack", "It returns an error starting `recovered:`, from the deferred recover"]
   answer: 2
   explanation: >-
     The panic happens on the goroutine Go started, and a recover only catches panics on its own goroutine, so the process ends with the panic's stack. x/sync v0.14.0 and v0.15.0 briefly re-raised such panics from Wait, where this recover would have caught them; v0.16.0 removed that because it delayed the crash and hid its stack. Recover inside the task if you want an error.
@@ -1094,8 +1094,8 @@ hints:
     	})
     }
     ```
-  options: ["A mutex around `items[i]`, since goroutines write to one slice", "Bound it: `SetLimit` and a cap on the number of ids", "A `WaitGroup` in place of errgroup, to see every error", "`context.Background()` so a disconnect cannot cancel the lookups"]
-  answer: 1
+  options: ["Bound it: `SetLimit` and a cap on the number of ids", "A `WaitGroup` in place of errgroup, to see every error", "A mutex around `items[i]`, since goroutines write to one slice", "`context.Background()` so a disconnect cannot cancel the lookups"]
+  answer: 0
   explanation: >-
     The client decides how many goroutines and concurrent store calls this starts; a list of 100,000 ids is 100,000 of each. A limit (and, if the store is shared, a limit per dependency) plus a cap on the input fixes it. Distinct slice elements are distinct variables, so the writes are race-free, and cancelling lookups when the client disconnects is the point of passing r.Context().
 - q: |-
@@ -1112,8 +1112,8 @@ hints:
     	return v.(string), nil
     }
     ```
-  options: ["Call `group.Forget(key)` at the start of every Get", "Retry the load whenever the error is `context.Canceled`", "Run the load on `context.WithoutCancel` plus a timeout, and wait with `DoChan`", "Replace singleflight with a mutex held for the whole load"]
-  answer: 2
+  options: ["Retry the load whenever the error is `context.Canceled`", "Run the load on `context.WithoutCancel` plus a timeout, and wait with `DoChan`", "Replace singleflight with a mutex held for the whole load", "Call `group.Forget(key)` at the start of every Get"]
+  answer: 1
   explanation: >-
     The function runs once with the first caller's context, so that caller's cancellation fails everyone who joined. Detaching the load from any one caller (with its own deadline, so a hung database cannot pin the key) and letting each caller select on its own ctx.Done() fixes both directions. Forget would make every call start its own load, retries turn one failure into a burst, and a mutex serialises callers without sharing results.
 ```

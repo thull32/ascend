@@ -1012,26 +1012,26 @@ The next module, on building services, puts these under a real `net/http` servic
     	fmt.Println("nothing yet")
     }
     ```
-  options: ["`fired`, from the tick still buffered in the channel", "`nothing yet`, because Reset discards the earlier expiry", "`fired`, because Reset does nothing on an expired timer", "It panics, because Reset needs Stop and a drain first"]
-  answer: 1
+  options: ["`fired`, because Reset does nothing on an expired timer", "`fired`, from the tick still buffered in the channel", "It panics, because Reset needs Stop and a drain first", "`nothing yet`, because Reset discards the earlier expiry"]
+  answer: 3
   explanation: >-
     Since Go 1.23 timer channels are synchronous, and the time package guarantees that no value from before a Reset can be received after it; Go 1.27 removed the setting that restored the old behaviour. Before 1.23 the channel had a buffer of one and this printed fired, which is why older code stops and drains the timer before every Reset.
 - q: >-
     A goroutine dump of a hung service shows 50 goroutines in `[sync.Mutex.Lock, 3 minutes]` at `PriceCache.Get` line 30 (its `Lock`), one goroutine in `[select, 3 minutes]` inside `net/http.(*persistConn).roundTrip` called from `PriceCache.Get` line 35, and the goroutineleak profile reports 0. What is the bug?
-  options: ["A deadlock: two locks taken in opposite orders", "A lock held across an HTTP call that has no timeout", "A goroutine leak that the leak profile failed to report", "Lock contention: too many requests for one mutex"]
+  options: ["Lock contention: too many requests for one mutex", "A lock held across an HTTP call that has no timeout", "A goroutine leak that the leak profile failed to report", "A deadlock: two locks taken in opposite orders"]
   answer: 1
   explanation: >-
     The select goroutine is past the Lock, so it holds the mutex, and it has waited three minutes in a round trip that a client without a timeout never abandons; the fifty others queue behind it. There is only one lock, so no ordering deadlock, and contention would show holders that release it. The leak profile cannot prove a goroutine waiting on the network is stuck, so 0 is expected.
 - q: >-
     A batch job calls a partner API that allows 100 requests per second, from 50 worker goroutines. Which design keeps it under the limit?
-  options: ["Each worker owns a `rate.NewLimiter(100, 1)` and calls `Wait` before each request", "One shared `rate.NewLimiter(100, 1)`; every worker calls `Wait(ctx)` on it", "A semaphore of 100 slots shared by the workers", "Each worker calls `Allow` on a shared limiter and skips the request when it is refused"]
+  options: ["A semaphore of 100 slots shared by the workers", "One shared `rate.NewLimiter(100, 1)`; every worker calls `Wait(ctx)` on it", "Each worker owns a `rate.NewLimiter(100, 1)` and calls `Wait` before each request", "Each worker calls `Allow` on a shared limiter and skips the request when it is refused"]
   answer: 1
   explanation: >-
     The limit belongs to the budget, so one limiter shared by every goroutine that spends it; Wait blocks each worker until a token is free and gives up if its context's deadline would pass. Fifty limiters of 100 a second allow 5,000 a second. A semaphore bounds how many calls run at once, not how many start per second, and Allow would drop work a batch job must do.
 - q: >-
     A handler's downstream can serve 10 calls at a time. Under an overload of twice its capacity, which change keeps the latency of the requests it does serve low?
-  options: ["Run each request in its own goroutine so none waits for another", "Admit a bounded number in flight; answer the rest at once with 503", "Make the queue in front of the downstream large enough for any burst", "Raise the server's WriteTimeout so slow responses can complete"]
-  answer: 1
+  options: ["Admit a bounded number in flight; answer the rest at once with 503", "Raise the server's WriteTimeout so slow responses can complete", "Run each request in its own goroutine so none waits for another", "Make the queue in front of the downstream large enough for any burst"]
+  answer: 0
   explanation: >-
     Measured at twice capacity, a goroutine per request served everything with a median wait near a second and nearly a thousand requests in flight, while shedding beyond 20 admitted kept served requests under 50 ms and rejected about half at once. A bigger queue or unlimited goroutines only store the excess, moving the failure to latency and memory, and a longer WriteTimeout lets requests wait longer.
 ```
