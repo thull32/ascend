@@ -1,8 +1,8 @@
 """Milestone 3: Postgres. Concurrent claims, concurrent idempotency, restarts, query timeouts.
 
-The concurrency tests run against the server at JOBQ_URL. The restart and timeout tests
-start servers of their own, so they also need JOBQ_SERVER_CMD and DATABASE_URL (the
-database the server at JOBQ_URL uses is fine: every test has queues of its own).
+The concurrency tests run against the server at JOBQ_URL. The SKIP LOCKED, restart and
+timeout tests start servers of their own, so they also need JOBQ_SERVER_CMD and DATABASE_URL
+(the database the server at JOBQ_URL uses is fine: every test has queues of its own).
 """
 
 import signal
