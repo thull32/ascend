@@ -29,18 +29,22 @@ dev: db ## Run API (:8080) and Vite dev server (:5173) with hot reload
 	@echo "API: cargo run -p ascend-api   |   Web: cd web && pnpm dev"
 	@(CONTENT_DIR=./content cargo run -p ascend-api &) ; cd web && pnpm dev
 
-check: ## Everything CI runs, locally
+check: ## Everything CI runs, locally (Rust and Go tests skip without `make grader builder`)
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy -p ascend-builder --all-targets --features server -- -D warnings
 	cargo test --workspace
+	cargo test -p ascend-builder --features server --lib --bins --test service
 	cargo run -q -p ascend-core --example validate_content -- ./content
 	python3 scripts/validate_problems.py
+	python3 scripts/check_program_exercises.py
 	cd web && pnpm typecheck && pnpm test
 
 content: ## Validate curriculum and practice problems
 	cargo run -q -p ascend-core --example validate_content -- ./content
 	python3 scripts/validate_problems.py
 	python3 scripts/shuffle_quiz_options.py --check
+	python3 scripts/check_program_exercises.py
 
 solutions: ## Grade every reference solution with the server's grader (needs `make grader`)
 	cargo run -q -p ascend-api -- --grade-solutions
@@ -59,4 +63,7 @@ e2e: ## Run Playwright against a running server on :8080 (uses the Playwright do
 image: ## Build the production image
 	docker build -t ascend:local .
 
-.PHONY: help db web grader builder solutions build run dev check content quizzes minutes e2e image
+image-builder: ## Build the build service's image (compiles learners' Rust and Go)
+	docker build -f ops/builder/Dockerfile -t ascend-builder:local .
+
+.PHONY: help db web grader builder solutions build run dev check content quizzes minutes e2e image image-builder
