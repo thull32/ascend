@@ -61,7 +61,11 @@ from solutions/examples/rust/{Cargo.toml,Cargo.lock} and
 solutions/examples/go/{go.mod,go.sum}: fetched with the network the first
 time (or when a lockfile changes), offline after that (`cargo --offline
 --locked`, GOPROXY=off, -mod=readonly). Warnings never fail a block:
-RUSTFLAGS and similar are cleared for the run.
+RUSTFLAGS and similar are cleared for the run. Nothing touches a database:
+every toolchain run gets this process's environment without database URLs and
+secret-looking variables (SECRET_SUFFIXES) and with SQLX_OFFLINE=true, so
+sqlx's query macros never connect, whatever a `.env` says; code using them
+cannot compile here and is reported as needing to be a `fragment`.
 
 Toolchains: lesson code is compiled with what learners' code is compiled
 with in production, the Rust and Go pinned in crates/builder/toolchain/
@@ -140,6 +144,12 @@ GO_MISSING_PACKAGE = re.compile(
     r"(?:no required module provides package|cannot find module providing package) ([^\s;:]+)"
     r"|package ([^\s;:]+) is not in std"
 )
+# Dropped from every toolchain's environment (toolchain_env): DATABASE_URL,
+# TEST_DATABASE_URL, tokens, keys, passwords (PGPASSWORD too).
+SECRET_SUFFIXES = ("_URL", "_TOKEN", "_KEY", "_SECRET", "PASSWORD")
+# sqlx's query macros under SQLX_OFFLINE=true with no query cache
+# (sqlx-macros-core 0.9, src/query/mod.rs).
+SQLX_OFFLINE_ERROR = "`SQLX_OFFLINE=true` but there is no cached data for this query"
 
 
 def rel(path: pathlib.Path) -> str:
@@ -463,7 +473,7 @@ class Unit:
     name: str = ""
     lib: bool = False
     # Filled in by the compiler pass.
-    status: str = "pending"  # ok | errors | missing | crash | skipped
+    status: str = "pending"  # ok | errors | missing | database | crash | skipped
     messages: list[str] = dataclasses.field(default_factory=list)  # rendered errors, generated paths
     missing: set[str] = dataclasses.field(default_factory=set)  # crates / packages not provided
 
@@ -506,6 +516,17 @@ def toml_key(k: str) -> str:
     return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k)
 
 
+def toolchain_env() -> dict:
+    """What every cargo, rustc and go run (and the build scripts and macros
+    they run) starts from: this process's environment without the variables
+    ending in SECRET_SUFFIXES, and with SQLX_OFFLINE=true. sqlx's query macros
+    then read only a query cache (none here) and never connect; a variable set
+    here wins over a `.env` (sqlx-macros-core 0.9.0, src/query/metadata.rs)."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().endswith(SECRET_SUFFIXES)}
+    env["SQLX_OFFLINE"] = "true"
+    return env
+
+
 def pinned(name: str) -> str:
     """A pinned version: crates/builder/toolchain/rust-version or go-version."""
     return (PINNED / name).read_text().strip()
@@ -516,7 +537,7 @@ def rust_bin(version: str) -> pathlib.Path | None:
     rustup has it (never installing it), else the one of the cargo on PATH."""
     if rustup := shutil.which("rustup"):
         r = subprocess.run([rustup, "which", "--toolchain", version, "cargo"], capture_output=True, text=True,
-                           env=dict(os.environ, RUSTUP_AUTO_INSTALL="0"), check=False)
+                           env=dict(toolchain_env(), RUSTUP_AUTO_INSTALL="0"), check=False)
         if r.returncode == 0 and r.stdout.strip():
             return pathlib.Path(r.stdout.strip()).parent
     cargo = shutil.which("cargo")
@@ -540,12 +561,14 @@ class Rust:
         self.dir = cache / "rust"
         self.manifest = examples_root / "rust" / "Cargo.toml"
         self.bin = bin_dir
-        env = {k: v for k, v in os.environ.items()}
+        env = toolchain_env()
         for k in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC_WRAPPER",
                   "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL"):
             env.pop(k, None)
+        # SQLX_OFFLINE_DIR: the generated project's own query cache, which
+        # never exists, so a `.env` cannot point sqlx's macros at another.
         env.update(CARGO_HOME=str(cache / "cargo-home"), CARGO_TARGET_DIR=str(self.dir / "target"),
-                   CARGO_TERM_COLOR="never")
+                   CARGO_TERM_COLOR="never", SQLX_OFFLINE_DIR=str(self.dir / ".sqlx"))
         if bin_dir is not None:
             # The toolchain's own rustc, whatever PATH or a rustup override says.
             env.update(PATH=f"{bin_dir}{os.pathsep}{env.get('PATH', '')}", RUSTC=str(bin_dir / "rustc"))
@@ -640,6 +663,9 @@ class Rust:
                     own = f"blocks/{name}.rs"
                     if u.missing:
                         u.status = "missing"
+                    elif any(SQLX_OFFLINE_ERROR in d["message"] for d in diags):
+                        # Reported at sqlx's own source, not this code's.
+                        u.status = "database"
                     elif any(s["file_name"] == own for d in diags for s in d["spans"]):
                         u.status = "errors"
                     else:
@@ -668,7 +694,7 @@ class Go:
     def __init__(self, cache: pathlib.Path, examples_root: pathlib.Path) -> None:
         self.dir = cache / "go" / "module"
         self.manifest = examples_root / "go"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GO") or k in ("GOPROXY", "GOROOT")}
+        env = {k: v for k, v in toolchain_env().items() if not k.startswith("GO") or k in ("GOPROXY", "GOROOT")}
         env.update(GOMODCACHE=str(cache / "go" / "modcache"), GOCACHE=str(cache / "go" / "build"),
                    GOFLAGS="-mod=readonly -modcacherw", GOWORK="off", GOTOOLCHAIN="local", GOENV="off",
                    CGO_ENABLED="0", GO111MODULE="on")
@@ -971,6 +997,12 @@ def judge(t: Task, compiler, stats: dict[str, int]) -> None:
         names = ", ".join(sorted(u.missing))
         verb = "fails only because" if t.expect_fail else "does not compile because"
         lesson.problem(line, f"{what} {verb} {names} is not a dependency in {manifest}", msgs)
+        return
+    if u.status == "database":
+        fix = "mark the block `fragment`" if t.block else "show the code in a `fragment` block, not an example file"
+        lesson.problem(line, f"{what} uses sqlx's compile-time-checked query macros, which need a database at build"
+                             f" time, and this check never connects to one: {fix}, with the output the lesson shows"
+                             " taken from a real build", msgs)
         return
     if t.expect_fail:
         if u.status == "ok":

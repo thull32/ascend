@@ -174,6 +174,9 @@ Words after the language in the fence's info string change the check:
   Follow it with the compiler's real output in a `text` block.
 - ```` ```rust fragment ```` and ```` ```go fragment ```` — not checked. For a line or two quoted inside
   an argument (`defer t.Stop()`), never for code the reader is meant to learn from. Keep these rare.
+  Code that uses compile-time-checked query macros (`sqlx::query!` and its family) is a fragment
+  too: they need a database at build time, and the check never connects to one. Any output the
+  lesson shows for such code comes from a real build you ran, against a real database.
 
 Warnings do not fail a block (teaching code often has an unused variable), but do not show code a
 linter would flag unless that is the point being made. Output goes in a `text` block directly after

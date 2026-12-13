@@ -8,6 +8,7 @@ Skipped without cargo and go on PATH, unless CODE_BLOCKS_REQUIRE=1 (CI).
 """
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import shutil
@@ -598,6 +599,97 @@ class Excerpts(unittest.TestCase):
         found = list(ccb.scan(lines))
         self.assertEqual([(f.info, f.line, special) for f, special in found], [("quiz", 1, True), ("rust", 7, False)])
         self.assertEqual(found[1][0].code, "y\n")
+
+
+class NoDatabase(unittest.TestCase):
+    """The toolchains never see a database URL or a secret, and sqlx's query
+    macros run offline; code using them is told to be a fragment. Needs no
+    compiler."""
+
+    PARENT = {
+        "DATABASE_URL": "postgres://u:p@localhost:5433/db",
+        "TEST_DATABASE_URL": "postgres://u:p@localhost:5433/test",
+        "REDIS_URL": "redis://localhost",
+        "GITHUB_TOKEN": "t",
+        "AWS_SECRET_ACCESS_KEY": "k",
+        "SESSION_SECRET": "s",
+        "PGPASSWORD": "p",
+        "SQLX_OFFLINE": "false",
+        "SQLX_OFFLINE_DIR": "/somewhere/.sqlx",
+        "CODE_BLOCKS_TEST_KEPT": "1",
+    }
+
+    def setUp(self) -> None:
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="code-blocks-env-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def assertHermetic(self, env: dict) -> None:
+        # Names only: a failure must not print the environment's values.
+        self.assertEqual([k for k in self.PARENT if k in env], ["SQLX_OFFLINE", "SQLX_OFFLINE_DIR",
+                                                                "CODE_BLOCKS_TEST_KEPT"])
+        self.assertEqual([k for k in env if k.endswith(ccb.SECRET_SUFFIXES)], [])
+        self.assertEqual(env["SQLX_OFFLINE"], "true")
+        self.assertEqual(env["CODE_BLOCKS_TEST_KEPT"], "1")  # anything else is kept
+
+    def test_every_toolchain_environment_is_without_secrets_and_offline(self):
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append(kwargs["env"])
+            return ccb.subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with mock.patch.dict(os.environ, self.PARENT), mock.patch.object(ccb.shutil, "which", return_value="/x"), \
+                mock.patch.object(ccb.subprocess, "run", fake_run):
+            ccb.rust_bin("1.0.0")  # `rustup which`
+            rust = ccb.Rust(self.tmp / "cache", self.tmp, self.tmp / "bin")
+            go = ccb.Go(self.tmp / "cache", self.tmp)
+        self.assertEqual(len(seen), 1)
+        for env in (seen[0], rust.env, go.env, go.offline):
+            self.assertHermetic(env)
+        # sqlx's query cache is the generated project's, which never exists.
+        self.assertEqual(rust.env["SQLX_OFFLINE_DIR"], str(self.tmp / "cache" / "rust" / ".sqlx"))
+
+    def compile_with_sqlx_error(self, code: str) -> ccb.Unit:
+        """Rust.compile on cargo output as sqlx 0.9.0's query! gives it offline."""
+        u = ccb.Unit("rust", code)
+        sqlx_src = "/cargo/registry/src/index.crates.io-x/sqlx-0.9.0/src/macros/mod.rs"
+        message = {
+            "level": "error",
+            "message": f"{ccb.SQLX_OFFLINE_ERROR}, run `cargo sqlx prepare` to update the query cache or unset"
+                       " `SQLX_OFFLINE`",
+            "rendered": f"error: {ccb.SQLX_OFFLINE_ERROR}\n --> blocks/{u.name}.rs:2:15\n",
+            "code": None,
+            "spans": [{"file_name": sqlx_src, "label": None}],
+            "children": [],
+        }
+        out = json.dumps({"reason": "compiler-message", "target": {"name": u.name}, "message": message})
+        rust = ccb.Rust(self.tmp / "cache", ROOT / "solutions" / "examples", self.tmp / "bin")
+        with mock.patch.object(ccb.Rust, "fetch", return_value=None), \
+                mock.patch.object(ccb, "run", return_value=ccb.subprocess.CompletedProcess([], 101, out, "")):
+            self.assertIsNone(rust.compile([u]))
+        return u
+
+    def test_sqlx_offline_error_says_to_make_a_fragment(self):
+        code = "pub async fn f(p: &sqlx::PgPool) {\n    sqlx::query!(\"SELECT 1\").fetch_one(p).await.unwrap();\n}\n"
+        u = self.compile_with_sqlx_error(code)
+        self.assertEqual(u.status, "database")  # not "crash": the error is at sqlx's source
+        lesson = ccb.Lesson(pathlib.Path("x.md"), "t/m/x")
+        stats = {"compiled": 0, "fails": 0}
+        for mode in ("", "fails"):
+            block = ccb.Block(lesson, "rust", mode, 10, code)
+            ccb.judge(ccb.Task(u, lesson, 10, "x.md", 10, mode == "fails", block=block), ccb.Rust, stats)
+        ex = ccb.Example(pathlib.Path("q.rs"), "rust", False, code, excerpted=True)
+        ccb.judge(ccb.Task(u, lesson, 0, "q.rs", 0, False, example=ex), ccb.Rust, stats)
+        self.assertEqual(len(lesson.problems), 3, lesson.problems)
+        for (line, msg, details), fix in zip(lesson.problems, ["mark the block `fragment`"] * 2 + [
+                "show the code in a `fragment` block, not an example file"], strict=True):
+            self.assertIn("uses sqlx's compile-time-checked query macros, which need a database at build time,"
+                          f" and this check never connects to one: {fix}, with the output the lesson shows taken"
+                          " from a real build", msg)
+            self.assertNotIn("toolchain failed", msg)
+            self.assertIn(ccb.SQLX_OFFLINE_ERROR, details[0])
+        self.assertEqual(lesson.problems[0][2][1], " --> x.md:12:15")  # mapped to the lesson
+        self.assertEqual(stats, {"compiled": 0, "fails": 0})
 
 
 if __name__ == "__main__":
