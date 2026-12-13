@@ -6,6 +6,7 @@ import { useInvalidateProgress, useCoachStatus } from "../lib/queries";
 import type { GeneratedQuiz, GradeResult, QuizPublicQuestion } from "../lib/types";
 import { cn } from "../lib/utils";
 import { Button, ErrorBox } from "./ui";
+import { MarkdownText } from "./Markdown";
 import { CheckCircle2, Sparkles, XCircle } from "lucide-react";
 
 interface Props {
@@ -70,9 +71,10 @@ export default function QuizBlock({ source, lessonSlug }: Props) {
           const graded = result?.questions[qi];
           return (
             <li key={qi}>
-              <p className="mb-2 font-medium">
-                {qi + 1}. {q.q}
-              </p>
+              <div className="mb-2 flex gap-1.5 font-medium" data-testid="quiz-question">
+                <span>{qi + 1}.</span>
+                <MarkdownText source={q.q} className="min-w-0 flex-1" />
+              </div>
               <div className="space-y-1.5">
                 {q.options.map((opt, oi) => {
                   const chosen = answers[qi] === oi;
@@ -91,16 +93,16 @@ export default function QuizBlock({ source, lessonSlug }: Props) {
                         disabled={!!result}
                         onChange={() => setAnswers((a) => a.map((v, i) => (i === qi ? oi : v)))}
                       />
-                      <span>{opt}</span>
+                      <MarkdownText inline source={opt} className="min-w-0" />
                     </label>
                   );
                 })}
               </div>
               {graded && (
-                <p className={cn("mt-2 flex items-start gap-2 text-sm", graded.correct ? "text-success" : "text-danger")}>
+                <div className={cn("mt-2 flex items-start gap-2 text-sm", graded.correct ? "text-success" : "text-danger")}>
                   {graded.correct ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0" />}
-                  <span className="text-fg">{graded.explanation}</span>
-                </p>
+                  <MarkdownText source={graded.explanation} className="min-w-0 flex-1 text-fg" />
+                </div>
               )}
             </li>
           );
@@ -171,9 +173,10 @@ function GeneratedQuizView({ quiz, lessonSlug, onClose }: { quiz: GeneratedQuiz;
       <ol className="space-y-4">
         {quiz.questions.map((q, qi) => (
           <li key={qi}>
-            <p className="mb-2 text-sm font-medium">
-              {qi + 1}. {q.q}
-            </p>
+            <div className="mb-2 flex gap-1.5 text-sm font-medium">
+              <span>{qi + 1}.</span>
+              <MarkdownText source={q.q} className="min-w-0 flex-1" />
+            </div>
             <div className="space-y-1.5">
               {q.options.map((opt, oi) => {
                 const chosen = answers[qi] === oi;
@@ -185,12 +188,12 @@ function GeneratedQuizView({ quiz, lessonSlug, onClose }: { quiz: GeneratedQuiz;
                 return (
                   <label key={oi} className={cn("flex cursor-pointer items-start gap-2 rounded-lg border border-line px-3 py-2 text-sm", tone)}>
                     <input type="radio" className="mt-1" checked={chosen} disabled={checked} onChange={() => setAnswers((a) => a.map((v, i) => (i === qi ? oi : v)))} />
-                    <span>{opt}</span>
+                    <MarkdownText inline source={opt} className="min-w-0" />
                   </label>
                 );
               })}
             </div>
-            {checked && <p className="mt-2 text-sm text-muted">{q.explanation}</p>}
+            {checked && <MarkdownText source={q.explanation} className="mt-2 text-sm text-muted" />}
           </li>
         ))}
       </ol>

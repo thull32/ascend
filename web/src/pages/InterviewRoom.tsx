@@ -12,7 +12,7 @@ import { useProblem } from "../lib/queries";
 import type { Evaluation, Interview } from "../lib/types";
 import { Button, ErrorBox, Spinner } from "../components/ui";
 import { cn } from "../lib/utils";
-import type { Language } from "../components/CodeEditor";
+import type { EditorLanguage } from "../components/CodeEditor";
 
 /** Matches the server: a grading row older than this may be graded again. */
 const GRADING_RETRY_AFTER_MS = 5 * 60 * 1000;
@@ -30,7 +30,7 @@ export default function InterviewRoom() {
   const interview = q.data;
   const problem = useProblem(interview?.kind === "coding" && interview.problem_slug ? interview.problem_slug : "");
   const dock = useCoachDock();
-  const codeRef = useRef<{ code: string; language: Language } | null>(null);
+  const codeRef = useRef<{ code: string; language: EditorLanguage } | null>(null);
   const [input, setInput] = useState("");
   const [assistantInput, setAssistantInput] = useState("");
   const [assistantOpen, setAssistantOpen] = useState(false);
