@@ -133,6 +133,7 @@ async fn app(model_url: String) -> Option<App> {
         client_ip_header: Some("x-test-client-ip".into()),
         grader_dir: "runtimes/none".into(),
         grader_slots: None,
+        builder: Default::default(),
         grader_url: None,
         grader_token: None,
         pwned_passwords_url: None,

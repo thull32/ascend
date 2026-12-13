@@ -8,6 +8,8 @@ description = "Domain layer for Ascend: content engine, auth, AI coach, progress
 
 [dependencies]
 ascend-grader = { path = "../grader" }
+# Default features only: the compile library, no HTTP types.
+ascend-builder = { path = "../builder" }
 sea-orm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

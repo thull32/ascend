@@ -71,12 +71,37 @@ pub struct Config {
     pub grader_url: Option<String>,
     /// Shared secret for the grading service (`GRADER_TOKEN`).
     pub grader_token: Option<SecretString>,
+    /// Where Rust and Go are compiled (`BUILDER_*`). Optional everywhere:
+    /// without a builder those exercises say they are unavailable.
+    pub builder: BuilderConfig,
     /// Pwned Passwords range API for screening new passwords
     /// (`PWNED_PASSWORDS_URL`; empty disables the check).
     pub pwned_passwords_url: Option<String>,
     pub email: EmailConfig,
     /// `CONTACT_EMAIL`: shown on the privacy page for data requests.
     pub contact_email: Option<String>,
+}
+
+/// The Rust and Go builder: the builder service (`BUILDER_URL` with
+/// `BUILDER_TOKEN`), else an in-process builder over a prepared workspace
+/// (`BUILDER_DIR`, `make builder`).
+#[derive(Debug, Clone)]
+pub struct BuilderConfig {
+    /// `BUILDER_DIR`, default `runtimes/builder` (the image may set
+    /// `/opt/ascend/builder`). Used only without `BUILDER_URL`.
+    pub dir: std::path::PathBuf,
+    /// Builds at once in process (`BUILDER_SLOTS`); default half the cores, 1–4.
+    pub slots: Option<usize>,
+    /// The builder service (`BUILDER_URL`, e.g. `http://builder.railway.internal:8080`).
+    pub url: Option<String>,
+    /// Its bearer token (`BUILDER_TOKEN`), required with the URL.
+    pub token: Option<SecretString>,
+}
+
+impl Default for BuilderConfig {
+    fn default() -> Self {
+        Self { dir: "runtimes/builder".into(), slots: None, url: None, token: None }
+    }
 }
 
 /// Outgoing email (password resets, address verification) via Resend.
@@ -214,6 +239,21 @@ impl Config {
             grader_dir: var_or("GRADER_DIR", "runtimes/grader").into(),
             grader_url: std::env::var("GRADER_URL").ok().filter(|u| !u.trim().is_empty()),
             grader_token: std::env::var("GRADER_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(SecretString::from),
+            builder: BuilderConfig {
+                dir: var_or("BUILDER_DIR", "runtimes/builder").into(),
+                slots: std::env::var("BUILDER_SLOTS")
+                    .ok()
+                    .map(|v| v.parse::<usize>().ok().filter(|n| *n > 0))
+                    .map(|n| {
+                        n.ok_or(ConfigError::Invalid {
+                            name: "BUILDER_SLOTS",
+                            reason: "must be a positive integer".into(),
+                        })
+                    })
+                    .transpose()?,
+                url: std::env::var("BUILDER_URL").ok().filter(|u| !u.trim().is_empty()),
+                token: std::env::var("BUILDER_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(SecretString::from),
+            },
             pwned_passwords_url: Some(var_or("PWNED_PASSWORDS_URL", "https://api.pwnedpasswords.com"))
                 .filter(|u| !u.trim().is_empty()),
             contact_email: std::env::var("CONTACT_EMAIL").ok().filter(|c| c.contains('@')),
@@ -239,6 +279,9 @@ impl Config {
         }
         if self.grader_url.is_some() && self.grader_token.is_none() {
             return Err(ConfigError::Invalid { name: "GRADER_TOKEN", reason: "required with GRADER_URL".into() });
+        }
+        if self.builder.url.is_some() && self.builder.token.is_none() {
+            return Err(ConfigError::Invalid { name: "BUILDER_TOKEN", reason: "required with BUILDER_URL".into() });
         }
         if self.email.resend_api_key.is_some() && self.email.from.is_none() {
             return Err(ConfigError::Invalid {
