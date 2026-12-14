@@ -15,7 +15,7 @@
 # a content-only change rebuilds in about a minute.
 
 # ---------- web ----------
-FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS web
+FROM node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS web
 WORKDIR /app/web
 RUN corepack enable
 # The workspace file carries pnpm settings the lockfile records (overrides),
@@ -29,7 +29,7 @@ COPY crates/grader/harness /app/crates/grader/harness
 RUN pnpm build
 
 # ---------- rust dependency plan ----------
-FROM lukemathwalker/cargo-chef:latest-rust-1.98-slim-trixie@sha256:38dfdbf4fda95c516f873f33032e490baa988b75f7d83c7d12f788f770785b36 AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1.99-slim-trixie@sha256:c7b109b68df2196f7a8e5f370c4dfd5e4b5b98151f56c2a728887610dc8d1632 AS chef
 WORKDIR /app
 
 # ---------- grader runtimes ----------
@@ -74,7 +74,7 @@ COPY --from=runtimes /opt/ascend/grader /opt/ascend/grader
 RUN /ascend-api --prepare-grader /opt/ascend/grader
 
 # ---------- runtime ----------
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:54df941ed0d06a1bd95ef5e0ce391fd8d9f94b64782dc9a60062727849ee3f97 AS runtime
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
 COPY --from=builder /ascend-api /usr/local/bin/ascend-api
 COPY --from=builder /opt/ascend/grader /opt/ascend/grader
 ENV APP_ENV=production \
