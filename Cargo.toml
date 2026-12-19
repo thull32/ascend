@@ -86,8 +86,8 @@ eventsource-stream = "0.2"
 # --- code grading ---
 # Only what the grader needs: the Cranelift compiler and the runtime. No
 # component model, GC or threads, which learner programs never use.
-wasmtime = { version = "51.0.1", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation", "winch"] }
-wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p1"] }
+wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation", "winch"] }
+wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p1"] }
 
 # --- code building ---
 # Process groups, resource limits and PR_SET_DUMPABLE for the toolchain
