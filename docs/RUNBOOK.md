@@ -219,6 +219,15 @@ on the dashboard, then `railway logs --service ascend` for "email failed";
 the provider's error is logged, not shown to learners. Without
 `RESEND_API_KEY` production reports email as unavailable and the UI hides it.
 
+## Audio
+
+The API's four `AUDIO_S3_*` variables are references to the `audio` bucket's credentials
+(`.railway/railway.ts`), so regenerating the credentials in the bucket's Credentials tab redeploys the
+API with the new ones. Until they were references they were copies, and a regenerated secret left
+`/api/audio` answering 503 (the bucket refusing the signed manifest request with 403) until someone
+noticed. If that happens again, someone has set the variables by hand: `railway config plan` then shows
+them changing back to `audio.*`; apply it.
+
 ## Backups
 
 Railway backs up the Postgres volume on the schedules set on the volume itself

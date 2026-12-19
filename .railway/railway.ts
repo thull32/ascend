@@ -27,7 +27,7 @@
 // again (docs/RUNBOOK.md, "Scaling back up"). LANGUAGES can be turned off the
 // same way to save the builder's memory: Rust and Go exercises then answer
 // "not available on this server" and everything else works.
-import { bucket, defineRailway, github, image, postgres, preserve, project, service, volume } from "railway/iac";
+import { bucket, defineRailway, github, image, postgres, preserve, project, ref, service, volume } from "railway/iac";
 
 const REPO = "thull32/ascend";
 // ascend.engineering becomes canonical once Railway has verified it and
@@ -126,6 +126,10 @@ export default defineRailway(() => {
     },
   });
 
+  // Audio editions of the lessons (MP3s and the episode manifest), uploaded by
+  // scripts/audio/publish.py; the API signs short-lived URLs to them.
+  const audio = bucket("audio", { region: "iad" });
+
   const app = service("ascend", {
     // Builds the root Dockerfile. A push to main deploys once CI passes.
     source: github(REPO, { checkSuites: true }),
@@ -162,12 +166,13 @@ export default defineRailway(() => {
       RESEND_API_KEY: preserve(),
       EMAIL_FROM: preserve(),
       CONTACT_EMAIL: preserve(),
-      // The audio bucket's S3 credentials (railway bucket credentials --bucket
-      // audio); the API signs links to episodes with them.
-      AUDIO_S3_ENDPOINT: preserve(),
-      AUDIO_S3_BUCKET: preserve(),
-      AUDIO_S3_ACCESS_KEY_ID: preserve(),
-      AUDIO_S3_SECRET_ACCESS_KEY: preserve(),
+      // The audio bucket's S3 credentials, by reference, so regenerating them
+      // in Railway redeploys the API with the new ones instead of leaving a
+      // stale copy (the API signs links to episodes and writes reviews with them).
+      AUDIO_S3_ENDPOINT: ref(audio, "ENDPOINT"),
+      AUDIO_S3_BUCKET: ref(audio, "BUCKET"),
+      AUDIO_S3_ACCESS_KEY_ID: ref(audio, "ACCESS_KEY_ID"),
+      AUDIO_S3_SECRET_ACCESS_KEY: ref(audio, "SECRET_ACCESS_KEY"),
       // Graded in-process unless PHASE_2: two runs at once.
       ...(PHASE_2 ? { GRADER_URL: internal("grader", 8080), GRADER_TOKEN: grader.env.GRADER_TOKEN } : { GRADER_SLOTS: "2" }),
       // Rust and Go are compiled by the builder, then run where the rest is
@@ -183,10 +188,6 @@ export default defineRailway(() => {
       ...telemetry,
     },
   });
-
-  // Audio editions of the lessons (MP3s and the episode manifest), uploaded by
-  // scripts/audio/publish.py; the API signs short-lived URLs to them.
-  const audio = bucket("audio", { region: "iad" });
 
   // Kept while OBSERVABILITY is off, so metric history survives (a few
   // hundred MB; billed by use).
