@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { useFeatures } from "../lib/queries";
 import { Button, Card, ErrorBox, PageTitle } from "../components/ui";
 import { Field } from "./Login";
+import { DeviceNotifications } from "../components/DeviceNotifications";
 
 export default function Profile() {
   const { user, update, logout } = useAuth();
@@ -113,8 +114,9 @@ function TimeZoneField({ value, onChange }: { value: string; onChange: (tz: stri
 
 const GOALS = [5, 10, 15, 20, 30, 45, 60];
 
-/** Minutes of active study a day: time on a lesson, problem or review page
- *  while you are using it. */
+/** Minutes of active study a day: time on a lesson, problem, review, mock
+ *  interview or coach page while you are using it, and audio playing on the
+ *  listening page. */
 function DailyGoalField({ value, onChange, weeklyHours }: { value: number; onChange: (m: number) => void; weeklyHours: number }) {
   const options = GOALS.includes(value) ? GOALS : [...GOALS, value].sort((a, b) => a - b);
   const goalHours = (value * 7) / 60;
@@ -133,60 +135,71 @@ function DailyGoalField({ value, onChange, weeklyHours }: { value: number; onCha
           {value} minutes a day is {Math.round(goalHours * 100) / 100} hours a week; your roadmap pace assumes {weeklyHours}.
         </span>
       ) : null}
-      <span className="mt-1 block text-xs text-muted">Counts minutes you spend working in lessons, problems and the review. Your streak still counts any day with a finished step.</span>
+      <span className="mt-1 block text-xs text-muted">
+        Counts minutes you spend working in lessons, problems, the review, mock interviews and the coach, and minutes of audio you listen to.
+        Your streak still counts any day with a finished step.
+      </span>
     </label>
   );
 }
 
 const pad = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
-/** An email at the chosen local hour, only while the day's goal is open.
+/** A reminder at the chosen local hour, only while the day's goal is open:
+ *  by email, and as a notification on devices where notifications are on.
  *  The control stays visible when the email cannot arrive, with the reason. */
 function ReminderField({ value, onChange, emailVerified }: { value: number | null; onChange: (h: number | null) => void; emailVerified: boolean }) {
   const features = useFeatures();
   const noEmail = features.data ? !features.data.email : false;
   const [note, setNote] = useState<string | null>(null);
   return (
-    <label className="block text-sm">
-      <span className="mb-1 block font-medium">Daily reminder</span>
-      <select
-        value={value === null ? "off" : String(value)}
-        onChange={(e) => onChange(e.target.value === "off" ? null : Number(e.target.value))}
-        className="w-full rounded-lg border border-line bg-bg px-3 py-2"
-      >
-        <option value="off">Off</option>
-        {Array.from({ length: 24 }, (_, h) => (
-          <option key={h} value={h}>
-            {pad(h)}
-          </option>
-        ))}
-      </select>
-      <span className="mt-1 block text-xs text-muted">
-        An email at this hour in your time zone, sent only if that day's goal is still open.
-      </span>
-      {noEmail ? (
-        <span className="mt-1 block text-xs text-warn">This site has no email service set up, so reminders are not sent.</span>
-      ) : !emailVerified ? (
-        <span className="mt-1 block text-xs text-warn">
-          Reminders go only to a confirmed address, and yours is not confirmed yet. Follow the link in the confirmation email.{" "}
-          <button
-            type="button"
-            className="underline"
-            onClick={async () => {
-              try {
-                await api.post("/auth/email/resend");
-                setNote("Sent. Check your inbox.");
-              } catch (e) {
-                setNote(e instanceof Error ? e.message : "Could not send the link.");
-              }
-            }}
-          >
-            Send the link again
-          </button>
-          {note ? <span className="text-muted"> {note}</span> : null}
+    <div className="space-y-4">
+      <label className="block text-sm">
+        <span className="mb-1 block font-medium">Daily reminder</span>
+        <select
+          value={value === null ? "off" : String(value)}
+          onChange={(e) => onChange(e.target.value === "off" ? null : Number(e.target.value))}
+          className="w-full rounded-lg border border-line bg-bg px-3 py-2"
+        >
+          <option value="off">Off</option>
+          {Array.from({ length: 24 }, (_, h) => (
+            <option key={h} value={h}>
+              {pad(h)}
+            </option>
+          ))}
+        </select>
+        <span className="mt-1 block text-xs text-muted">
+          A reminder at this hour in your time zone, sent only if that day's goal is still open: by email, and as a notification
+          on devices where you turn notifications on.
         </span>
-      ) : null}
-    </label>
+        {noEmail ? (
+          <span className="mt-1 block text-xs text-warn">
+            This site has no email service set up, so reminders {features.data?.push ? "come only as notifications" : "are not sent"}.
+          </span>
+        ) : !emailVerified ? (
+          <span className="mt-1 block text-xs text-warn">
+            Email reminders go only to a confirmed address, and yours is not confirmed yet. Follow the link in the confirmation
+            email.{" "}
+            <button
+              type="button"
+              className="underline"
+              onClick={async () => {
+                try {
+                  await api.post("/auth/email/resend");
+                  setNote("Sent. Check your inbox.");
+                } catch (e) {
+                  setNote(e instanceof Error ? e.message : "Could not send the link.");
+                }
+              }}
+            >
+              Send the link again
+            </button>
+            {note ? <span className="text-muted"> {note}</span> : null}
+          </span>
+        ) : null}
+      </label>
+      <DeviceNotifications hour={value} />
+    </div>
   );
 }
 

@@ -65,6 +65,11 @@ base64 = "0.23"
 secrecy = { version = "0.10", features = ["serde"] }
 validator = { version = "0.21", features = ["derive"] }
 governor = "0.10"
+# Web push (RFC 8291 message encryption, RFC 8292 VAPID): pure Rust, on
+# the same RustCrypto generation as sha2 above.
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "std"] }
+aes-gcm = "0.11"
+hkdf = "0.13"
 
 # --- content ---
 include_dir = "0.7"

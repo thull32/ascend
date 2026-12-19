@@ -68,6 +68,7 @@ fn config(url: &str) -> Config {
         pwned_passwords_url: None,
         email: ascend_core::config::EmailConfig { resend_api_key: None, from: None, base_url: None },
         contact_email: None,
+        push: None,
     }
 }
 
@@ -2681,6 +2682,7 @@ async fn the_daily_goal_and_reminder_hour_are_validated() {
 #[tokio::test]
 async fn the_reminder_goes_once_a_day_to_learners_whose_goal_is_open() {
     let Some(app) = test_app().await else { return };
+    let _round = REMINDER_ROUNDS.lock().await;
     let (open, open_me) = app.register().await;
     let (met, met_me) = app.register().await;
     let (unverified, unverified_me) = app.register().await;
@@ -2709,7 +2711,7 @@ async fn the_reminder_goes_once_a_day_to_learners_whose_goal_is_open() {
     let reminders = |address: String| {
         app.emails.lock().unwrap().iter().filter(|e| e.to == address && e.subject.contains("study for today")).count()
     };
-    app.state.daily.send_reminders(&app.state.mailer, "https://ascend.test").await.unwrap();
+    app.state.daily.send_reminders(&app.state.mailer, &app.state.push, "https://ascend.test").await.unwrap();
     assert_eq!(reminders(to(&open_me)), 1);
     assert_eq!(reminders(to(&met_me)), 0, "the goal is met");
     assert_eq!(reminders(to(&unverified_me)), 0, "the address is not confirmed");
@@ -2723,8 +2725,293 @@ async fn the_reminder_goes_once_a_day_to_learners_whose_goal_is_open() {
         .unwrap();
     assert!(sent.text.contains("https://ascend.test/dashboard") && sent.text.contains("15 minutes"), "{}", sent.text);
 
-    app.state.daily.send_reminders(&app.state.mailer, "https://ascend.test").await.unwrap();
+    app.state.daily.send_reminders(&app.state.mailer, &app.state.push, "https://ascend.test").await.unwrap();
     assert_eq!(reminders(to(&open_me)), 1, "once a day");
+}
+
+/// A reminder round claims every due learner in the shared database, so
+/// tests that run one take turns: otherwise one test's round could send
+/// another test's reminder.
+static REMINDER_ROUNDS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A stand-in push service on 127.0.0.1: `POST /push/<id>` is accepted
+/// (201), `POST /gone/<id>` answers 410. It keeps every request.
+#[derive(Clone, Default)]
+struct PushInbox(Arc<std::sync::Mutex<Vec<Pushed>>>);
+
+/// One request the stand-in received: its path, headers and body.
+type Pushed = (String, http::HeaderMap, Vec<u8>);
+
+impl PushInbox {
+    fn to(&self, endpoint: &str) -> Vec<(http::HeaderMap, Vec<u8>)> {
+        let path = endpoint.split_once("127.0.0.1").and_then(|(_, rest)| rest.split_once('/')).unwrap().1;
+        let all = self.0.lock().unwrap();
+        all.iter()
+            .filter(|(p, _, _)| p.trim_start_matches('/') == path)
+            .map(|(_, h, b)| (h.clone(), b.clone()))
+            .collect()
+    }
+}
+
+async fn mock_push_service() -> (String, PushInbox) {
+    use axum::extract::Path;
+    let inbox = PushInbox::default();
+    let kept = inbox.clone();
+    let router = axum::Router::new().route(
+        "/{kind}/{id}",
+        axum::routing::post(
+            move |Path((kind, id)): Path<(String, String)>, headers: http::HeaderMap, body: axum::body::Bytes| {
+                let kept = kept.clone();
+                async move {
+                    kept.0.lock().unwrap().push((format!("/{kind}/{id}"), headers, body.to_vec()));
+                    if kind == "gone" { StatusCode::GONE } else { StatusCode::CREATED }
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (format!("http://{addr}"), inbox)
+}
+
+/// A test app with push set up (a fresh VAPID pair), and its public key.
+async fn push_app() -> Option<(TestApp, String)> {
+    let (public_key, private_key) = ascend_core::webpush::generate_keys();
+    let key = public_key.clone();
+    let app = test_app_with(move |c| {
+        c.push = Some(ascend_core::config::PushConfig {
+            public_key,
+            private_key: SecretString::from(private_key),
+            subject: "mailto:ops@example.com".into(),
+        })
+    })
+    .await?;
+    Some((app, key))
+}
+
+/// The same app, sending to the local stand-in instead of the real push
+/// services: the test replaces the service's endpoint check.
+fn sending_locally(app: TestApp) -> TestApp {
+    let mut state = app.state.clone();
+    let local: ascend_core::services::push::EndpointCheck =
+        Arc::new(|u: &url::Url| u.scheme() == "http" && u.host_str() == Some("127.0.0.1"));
+    state.push = state.push.clone().with_endpoint_check(local);
+    TestApp { router: app::build(state.clone()), state, ..app }
+}
+
+/// A browser's subscription at `endpoint`, and the private key and auth
+/// secret the browser would decrypt with.
+fn subscription(endpoint: String) -> (Value, Vec<u8>, Vec<u8>) {
+    use ascend_core::webpush::{b64, generate_keys, unb64};
+    let (public, private) = generate_keys();
+    let auth = uuid::Uuid::new_v4().as_bytes().to_vec();
+    let json = json!({"endpoint": endpoint, "expirationTime": null, "keys": {"p256dh": public, "auth": b64(&auth)}});
+    (json, unb64(&private).unwrap(), auth)
+}
+
+#[tokio::test]
+async fn push_subscriptions_accept_only_known_push_services() {
+    let Some((app, key)) = push_app().await else { return };
+    let (cookie, _) = app.register().await;
+    assert_eq!(app.call("GET", "/api/push/key", None, None, false).await.status, StatusCode::UNAUTHORIZED);
+    let r = app.call("GET", "/api/push/key", None, Some(&cookie), false).await;
+    assert_eq!(r.body, json!({"public_key": key}));
+    assert_eq!(app.call("GET", "/api/features", None, None, false).await.body["push"], true);
+
+    let fcm = || format!("https://fcm.googleapis.com/fcm/send/{}", uuid::Uuid::now_v7());
+    let save = |body: Value| app.call("POST", "/api/push/subscriptions", Some(body), Some(&cookie), true);
+    let (good, _, _) = subscription(fcm());
+    let no_csrf = app.call("POST", "/api/push/subscriptions", Some(good.clone()), Some(&cookie), false).await;
+    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN);
+    for endpoint in [
+        "http://fcm.googleapis.com/fcm/send/abc",
+        "https://142.250.1.95/fcm/send/abc",
+        "https://[::1]/abc",
+        "https://localhost/abc",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://10.0.0.7/abc",
+        "https://push.example.com/abc",
+        "https://fcm.googleapis.com.example.com/abc",
+        "not a url",
+    ] {
+        let (body, _, _) = subscription(endpoint.into());
+        let r = save(body).await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{endpoint}: {:?}", r.body);
+    }
+    let mut bad_keys = good.clone();
+    bad_keys["keys"]["auth"] = json!("c2hvcnQ");
+    assert_eq!(save(bad_keys).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let r = save(good.clone()).await;
+    assert_eq!((r.status, &r.body), (StatusCode::OK, &json!({"devices": 1})));
+    assert_eq!(save(good.clone()).await.body, json!({"devices": 1}), "saving again changes nothing");
+    let list = app.call("GET", "/api/push/subscriptions", None, Some(&cookie), false).await;
+    assert_eq!(list.body, json!({"endpoints": [good["endpoint"]]}));
+    let remove = |endpoint: &Value| {
+        app.call("DELETE", "/api/push/subscriptions", Some(json!({"endpoint": endpoint})), Some(&cookie), true)
+    };
+    assert_eq!(remove(&good["endpoint"]).await.body, json!({"removed": true}));
+    assert_eq!(remove(&good["endpoint"]).await.body, json!({"removed": false}));
+
+    // Another learner cannot remove it; saving it moves the device to them.
+    let (other, _) = app.register().await;
+    save(good.clone()).await;
+    let theirs = app
+        .call("DELETE", "/api/push/subscriptions", Some(json!({"endpoint": good["endpoint"]})), Some(&other), true)
+        .await;
+    assert_eq!(theirs.body, json!({"removed": false}));
+    let moved = app.call("POST", "/api/push/subscriptions", Some(good.clone()), Some(&other), true).await;
+    assert_eq!(moved.body, json!({"devices": 1}));
+    let mine = app.call("GET", "/api/push/subscriptions", None, Some(&cookie), false).await;
+    assert_eq!(mine.body, json!({"endpoints": []}));
+
+    // At most ten devices: past that, the one heard from least recently goes.
+    let id = user_id(&app, &cookie).await;
+    let mut endpoints = Vec::new();
+    for n in 1..=10 {
+        let (body, _, _) = subscription(fcm());
+        assert_eq!(save(body.clone()).await.body, json!({"devices": n}));
+        endpoints.push(body["endpoint"].as_str().unwrap().to_string());
+    }
+    // The first device received a reminder lately; the second never did.
+    exec(&app, "UPDATE push_subscriptions SET last_success_at = now() WHERE user_id = $1 AND created_at = (SELECT min(created_at) FROM push_subscriptions WHERE user_id = $1)", id).await;
+    let (eleventh, _, _) = subscription(fcm());
+    assert_eq!(save(eleventh.clone()).await.body, json!({"devices": 10}));
+    let kept = app.call("GET", "/api/push/subscriptions", None, Some(&cookie), false).await;
+    let kept: Vec<&str> = kept.body["endpoints"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect();
+    assert!(kept.contains(&endpoints[0].as_str()) && !kept.contains(&endpoints[1].as_str()), "{kept:?}");
+    assert!(kept.contains(&eleventh["endpoint"].as_str().unwrap()));
+
+    // Without keys, push is off and says so.
+    let Some(plain) = test_app().await else { return };
+    let (cookie, _) = plain.register().await;
+    assert_eq!(plain.call("GET", "/api/features", None, None, false).await.body["push"], false);
+    assert_eq!(
+        plain.call("GET", "/api/push/key", None, Some(&cookie), false).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let r = plain.call("POST", "/api/push/subscriptions", Some(good), Some(&cookie), true).await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn the_reminder_reaches_learners_by_push_once_a_day() {
+    let Some((app, key)) = push_app().await else { return };
+    let app = sending_locally(app);
+    let _round = REMINDER_ROUNDS.lock().await;
+    let (base, inbox) = mock_push_service().await;
+
+    // Push only (address not confirmed), push and email, a device that is
+    // gone, and nothing to reach.
+    let (pushed, _) = app.register().await;
+    let (both, both_me) = app.register().await;
+    let (gone, _) = app.register().await;
+    let (nothing, _) = app.register().await;
+    let mut ids = Vec::new();
+    for c in [&pushed, &both, &gone, &nothing] {
+        let id = user_id(&app, c).await;
+        exec(
+            &app,
+            "UPDATE users SET reminder_hour = extract(hour FROM now() AT TIME ZONE 'UTC')::int WHERE id = $1",
+            id,
+        )
+        .await;
+        ids.push(id);
+    }
+    exec(&app, "UPDATE users SET email_verified_at = now() WHERE id = $1", ids[1]).await;
+    let mut devices = Vec::new();
+    for (c, kind) in [(&pushed, "push"), (&both, "push"), (&gone, "gone")] {
+        let (body, private, auth) = subscription(format!("{base}/{kind}/{}", uuid::Uuid::now_v7()));
+        let r = app.call("POST", "/api/push/subscriptions", Some(body.clone()), Some(c), true).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        devices.push((body["endpoint"].as_str().unwrap().to_string(), private, auth));
+    }
+    let app = &app;
+    let reminded = |id: uuid::Uuid| async move {
+        count(app, "SELECT count(*)::bigint AS n FROM users WHERE id = $1 AND reminded_on IS NOT NULL", id).await
+    };
+
+    // Email off: push alone reaches the first two.
+    let no_email = ascend_core::email::Mailer::Disabled;
+    app.state.daily.send_reminders(&no_email, &app.state.push, "https://ascend.test").await.unwrap();
+    let (endpoint, private, auth) = &devices[0];
+    let got = inbox.to(endpoint);
+    assert_eq!(got.len(), 1);
+    let (headers, body) = &got[0];
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert_eq!(header("content-encoding"), "aes128gcm");
+    assert_eq!(header("ttl"), "14400");
+    assert_eq!(header("topic"), "daily");
+    let authorization = header("authorization");
+    let (token, k) = authorization.strip_prefix("vapid t=").unwrap().split_once(", k=").unwrap();
+    assert_eq!(k, key);
+    let claims = token.split('.').nth(1).unwrap();
+    let claims: Value = serde_json::from_slice(&ascend_core::webpush::unb64(claims).unwrap()).unwrap();
+    assert_eq!((&claims["aud"], &claims["sub"]), (&json!(base), &json!("mailto:ops@example.com")));
+    let message = ascend_core::webpush::decrypt(body, private, auth).expect("decrypts with the subscription's key");
+    let message: Value = serde_json::from_slice(&message).unwrap();
+    assert_eq!(message["title"], "Your Ascend study for today");
+    assert_eq!((&message["url"], &message["tag"]), (&json!("https://ascend.test/dashboard"), &json!("daily-reminder")));
+    assert!(message["body"].as_str().unwrap().contains("15 minutes"), "{message}");
+    assert_eq!(inbox.to(&devices[1].0).len(), 1);
+
+    // The gone device was tried once and forgotten; the learner with no
+    // channel was not claimed, so a later round with email may still reach them.
+    assert_eq!(inbox.to(&devices[2].0).len(), 1);
+    assert_eq!(count(app, "SELECT count(*)::bigint AS n FROM push_subscriptions WHERE user_id = $1", ids[2]).await, 0);
+    assert_eq!((reminded(ids[0]).await, reminded(ids[2]).await, reminded(ids[3]).await), (1, 1, 0));
+
+    // Once a day, whatever the channels.
+    app.state.daily.send_reminders(&app.state.mailer, &app.state.push, "https://ascend.test").await.unwrap();
+    assert_eq!((inbox.to(&devices[0].0).len(), inbox.to(&devices[1].0).len()), (1, 1));
+    let reminder_emails = || {
+        let all = app.emails.lock().unwrap();
+        all.iter().filter(|e| e.to == both_me["email"] && e.subject.contains("study for today")).count()
+    };
+    assert_eq!(reminder_emails(), 0, "claimed by the first round, which had no email");
+
+    // With email on, the next day, a learner with both gets both, and one
+    // with only push gets push.
+    exec(app, "UPDATE users SET reminded_on = reminded_on - 1 WHERE id = $1", ids[0]).await;
+    exec(app, "UPDATE users SET reminded_on = reminded_on - 1 WHERE id = $1", ids[1]).await;
+    let reached =
+        app.state.daily.send_reminders(&app.state.mailer, &app.state.push, "https://ascend.test").await.unwrap();
+    assert!(reached >= 2);
+    assert_eq!((inbox.to(&devices[0].0).len(), inbox.to(&devices[1].0).len()), (2, 2));
+    assert_eq!(reminder_emails(), 1);
+}
+
+#[tokio::test]
+async fn a_test_notification_goes_to_the_learners_own_devices() {
+    let Some((app, _)) = push_app().await else { return };
+    let app = sending_locally(app);
+    let (base, inbox) = mock_push_service().await;
+    let (cookie, _) = app.register().await;
+    let (other, _) = app.register().await;
+    let test = || app.call("POST", "/api/push/test", None, Some(&cookie), true);
+    assert_eq!(test().await.body, json!({"devices": 0, "delivered": 0}));
+
+    let (mine, private, auth) = subscription(format!("{base}/push/{}", uuid::Uuid::now_v7()));
+    let (theirs, _, _) = subscription(format!("{base}/push/{}", uuid::Uuid::now_v7()));
+    app.call("POST", "/api/push/subscriptions", Some(mine.clone()), Some(&cookie), true).await;
+    app.call("POST", "/api/push/subscriptions", Some(theirs.clone()), Some(&other), true).await;
+    let r = test().await;
+    assert_eq!((r.status, &r.body), (StatusCode::OK, &json!({"devices": 1, "delivered": 1})));
+    let got = inbox.to(mine["endpoint"].as_str().unwrap());
+    let message = ascend_core::webpush::decrypt(&got[0].1, &private, &auth).unwrap();
+    let message: Value = serde_json::from_slice(&message).unwrap();
+    assert_eq!((&message["tag"], &message["url"]), (&json!("test"), &json!("http://localhost:8080/profile")));
+    assert!(inbox.to(theirs["endpoint"].as_str().unwrap()).is_empty(), "only the caller's devices");
+    assert_eq!(app.call("POST", "/api/push/test", None, Some(&cookie), false).await.status, StatusCode::FORBIDDEN);
+
+    // Ten an hour.
+    for _ in 0..8 {
+        assert_eq!(test().await.status, StatusCode::OK);
+    }
+    let r = test().await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers.contains_key("retry-after"));
 }
 
 /// One builder for every test that compiles Rust or Go. Absent workspace

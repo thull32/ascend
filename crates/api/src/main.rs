@@ -38,6 +38,13 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    // `ascend-api --generate-vapid-keys` prints a fresh key pair for push
+    // notifications, as the two variables to set (docs/RUNBOOK.md, "Secrets").
+    if std::env::args().any(|a| a == "--generate-vapid-keys") {
+        let (public, private) = ascend_core::webpush::generate_keys();
+        println!("VAPID_PUBLIC_KEY={public}\nVAPID_PRIVATE_KEY={private}");
+        return Ok(());
+    }
     // `ascend-api --serve-grader` runs the grading service instead of the
     // API: the same image deployed as a second, secret-free service.
     if std::env::args().any(|a| a == "--serve-grader") {
@@ -123,13 +130,13 @@ async fn main() -> anyhow::Result<()> {
     // Background maintenance, hourly: sweep expired sessions and email
     // links, prune rate-limiter state, apply the retention policy, send the
     // weekly admin digest when it is due and the daily reminders learners
-    // asked for.
+    // asked for (email and push).
     {
         let auth = state.auth.clone();
         let limiter = state.limiter.clone();
         let review = state.review.clone();
         let db = state.db.clone();
-        let (digest, mailer) = (state.digest.clone(), state.mailer.clone());
+        let (digest, mailer, push) = (state.digest.clone(), state.mailer.clone(), state.push.clone());
         let (daily, origin) = (state.daily.clone(), state.config.public_origin.clone());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -156,7 +163,7 @@ async fn main() -> anyhow::Result<()> {
                     Err(e) => tracing::warn!(error = %e, "weekly admin digest failed"),
                 }
                 // Each learner at most once a day across replicas.
-                match daily.send_reminders(&mailer, &origin).await {
+                match daily.send_reminders(&mailer, &push, &origin).await {
                     Ok(n) if n > 0 => tracing::info!(sent = n, "sent daily reminders"),
                     Ok(_) => {}
                     Err(e) => tracing::warn!(error = %e, "daily reminders failed"),

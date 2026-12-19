@@ -12,7 +12,7 @@ const CONTENT_STALE = 30 * 60 * 1000;
 export const useFeatures = () =>
   useQuery({
     queryKey: ["features"],
-    queryFn: () => api.get<{ ai: boolean; email: boolean; contact: string | null; signups: "open" | "invite"; audio: boolean; compiled_exercises: boolean }>("/features"),
+    queryFn: () => api.get<{ ai: boolean; email: boolean; contact: string | null; signups: "open" | "invite"; audio: boolean; compiled_exercises: boolean; push: boolean }>("/features"),
     staleTime: 10 * 60_000,
   });
 export const useCurriculum = () => useQuery({ queryKey: ["curriculum"], queryFn: () => api.get<Curriculum>("/curriculum"), staleTime: CONTENT_STALE });

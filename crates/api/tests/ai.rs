@@ -139,6 +139,7 @@ async fn app(model_url: String) -> Option<App> {
         pwned_passwords_url: None,
         email: EmailConfig { resend_api_key: None, from: None, base_url: None },
         contact_email: None,
+        push: None,
     };
     MIGRATED
         .get_or_init(|| async {

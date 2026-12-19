@@ -14,7 +14,10 @@
 //! | Admin audit log | 365 days |
 //! | Problem reports | 365 days after they were resolved or dismissed (open ones stay) |
 //!
-//! Sessions, email links and rate-limit keys have their own sweeps.
+//! Sessions, email links and rate-limit keys have their own sweeps. Push
+//! subscriptions are kept until the learner turns notifications off on that
+//! device, the push service answers that it is gone (`services::push`), or
+//! the account is deleted.
 //!
 //! Deletes run in batches of [`BATCH`], each committed in its own
 //! transaction, so no transaction holds row locks for long or builds a huge

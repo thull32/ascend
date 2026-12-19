@@ -5,7 +5,11 @@ import { Link, useSearchParams } from "react-router";
 import { api } from "../lib/api";
 import { formatDuration, migrateLocalListens, saveListen, useAudio, type AudioChapter, type DailyReview, type Episode } from "../lib/audio";
 import { Badge, Button, Card, EmptyState, ErrorBox, PageTitle, Spinner } from "../components/ui";
+import { useStudyBeat } from "../lib/useStudyBeat";
 import { cn } from "../lib/utils";
+
+/** Whether a player on the page is playing (the episode or the daily review). */
+const audioPlaying = () => Array.from(document.querySelectorAll("audio")).some((a) => !a.paused && !a.ended);
 
 const SPEEDS = [1, 1.15, 1.3, 1.5, 1.75, 2];
 const SPEED_KEY = "ascend.audio.speed";
@@ -27,6 +31,9 @@ export default function Listen() {
   const listens = audioQ.data?.listens ?? {};
   const [current, setCurrent] = useState<Episode | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  // Listening is study: a playing episode or review counts toward the daily
+  // goal with no input, and with the tab in the background.
+  useStudyBeat({ active: audioPlaying });
 
   // /listen?play=<lesson slug or episode name> starts that episode.
   useEffect(() => {

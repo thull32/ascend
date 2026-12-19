@@ -291,6 +291,37 @@ test.describe("authenticated flows", () => {
     await expect(page).toHaveURL(/\/login/);
   });
 
+  // Passes with and without VAPID keys on the server (CI runs without).
+  test("notifications on this device: the worker is served and registered only on request", async ({ page, request }) => {
+    const sw = await request.get("/sw.js");
+    expect(sw.status()).toBe(200);
+    expect(sw.headers()["content-type"]).toContain("javascript");
+    expect(sw.headers()["cache-control"]).not.toContain("max-age");
+    expect(await sw.text()).toContain("notificationclick");
+
+    const features = await (await request.get("/api/features")).json();
+    await register(page);
+    await page.goto("/profile");
+    const control = page.getByTestId("device-notifications");
+    await expect(control).toBeVisible();
+    await expect(control).not.toHaveAttribute("data-state", "checking");
+    const state = await control.getAttribute("data-state");
+    if (!features.push) {
+      expect(state).toBe("unavailable");
+      await expect(control).toContainText("not set up on this site");
+    } else {
+      // A test browser may refuse notifications outright (blocked) or lack the
+      // Push API; a fresh account is never "on".
+      expect(["off", "blocked", "unsupported"]).toContain(state);
+      if (state === "off") await expect(control.getByRole("button", { name: "Turn on notifications on this device" })).toBeVisible();
+    }
+    // Looking is not asking: nothing is registered until notifications are turned on.
+    const registrations = await page.evaluate(async () =>
+      "serviceWorker" in navigator ? (await navigator.serviceWorker.getRegistrations()).length : 0,
+    );
+    expect(registrations).toBe(0);
+  });
+
   test("account deletion needs the password and cannot be undone", async ({ page }) => {
     const email = await register(page);
     await page.goto("/profile");

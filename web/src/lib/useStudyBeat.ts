@@ -1,7 +1,8 @@
 // Counts minutes of active study toward the daily goal. Mounted on the pages
-// where studying happens (lessons, problems, the review).
+// where studying happens (lessons, problems, the review, mock interviews,
+// the coach and listening).
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { api } from "./api";
 import { useAuth } from "./auth";
 import { startStudyBeats } from "./studyBeat";
@@ -9,16 +10,21 @@ import type { Daily, DailyBeat } from "./types";
 
 const ACTIVITY = ["keydown", "pointerdown", "pointermove", "scroll", "touchstart"] as const;
 
-export function useStudyBeat() {
+/** `active`: the learner is studying with no input, even with the tab
+ *  hidden (audio playing). Read once a minute. */
+export function useStudyBeat({ active }: { active?: () => boolean } = {}) {
   const { user } = useAuth();
   const qc = useQueryClient();
   const userId = user?.id;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   useEffect(() => {
     if (!userId) return;
     const key = ["daily", userId];
     let lastMet: boolean | undefined;
     const beats = startStudyBeats({
       visible: () => document.visibilityState === "visible",
+      active: () => activeRef.current?.() ?? false,
       send: () => {
         api
           .post<DailyBeat>("/daily/beat")

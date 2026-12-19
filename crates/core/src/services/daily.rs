@@ -1,8 +1,9 @@
 //! The daily goal: a few minutes of study every day, and a plan for them.
 //!
 //! * **Minutes.** The goal is minutes of active study (`users.daily_minutes`).
-//!   The browser sends a beat a minute while a lesson, problem or review is
-//!   open and in use; [`DailyService::beat`] counts at most one a minute
+//!   The browser sends a beat a minute while a lesson, problem, review, mock
+//!   interview or coach page is open and in use, or audio plays on the
+//!   listening page; [`DailyService::beat`] counts at most one a minute
 //!   into `study_days`.
 //! * **The plan.** Reading alone does not make a day: [`Daily`] offers a
 //!   short text review (the same Leitner schedule as the audio review, see
@@ -17,8 +18,9 @@
 //!   ([`super::activity`]), with one missed day a week forgiven. Time on a
 //!   page counts toward the goal, not the streak.
 //! * **Badges.** Milestones, awarded when the overview is read.
-//! * **Reminder.** An opt-in email at the learner's chosen local hour, sent
-//!   only while the day's goal is still open.
+//! * **Reminder.** Opt-in, at the learner's chosen local hour, sent only
+//!   while the day's goal is still open: by email and as a notification on
+//!   each device where they turned notifications on ([`super::push`]).
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -772,12 +774,21 @@ impl DailyService {
         Ok(ReviewAnswer { correct, answer: q.answer, explanation: q.explanation.clone(), due })
     }
 
-    /// Emails every learner whose reminder hour has come (their own time
-    /// zone) and whose goal for the day is still open. Each learner is
-    /// claimed for the day before sending, so replicas and restarts never
-    /// send twice; a failed send is not retried. Returns how many went out.
-    pub async fn send_reminders(&self, mailer: &Mailer, origin: &str) -> AppResult<usize> {
-        if !mailer.enabled() {
+    /// Reminds every learner whose reminder hour has come (their own time
+    /// zone) and whose goal for the day is still open, through every channel
+    /// they have: email when the mailer is set up and their address is
+    /// confirmed, and a notification to each device where they turned
+    /// notifications on when push is set up. A learner with neither is left
+    /// alone. Each learner is claimed for the day before sending, so
+    /// replicas and restarts never send twice; a failed send is not retried.
+    /// Returns how many learners at least one reminder reached.
+    pub async fn send_reminders(
+        &self,
+        mailer: &Mailer,
+        push: &super::push::PushService,
+        origin: &str,
+    ) -> AppResult<usize> {
+        if !mailer.enabled() && !push.enabled() {
             return Ok(0);
         }
         // The round runs hourly but not on the hour, so the hour after the
@@ -787,31 +798,45 @@ impl DailyService {
             .query_all_raw(stmt(
                 &format!(
                     "UPDATE users u SET reminded_on = {LOCAL_TODAY} \
-                     WHERE u.reminder_hour IS NOT NULL AND u.email_verified_at IS NOT NULL \
+                     WHERE u.reminder_hour IS NOT NULL \
+                       AND (($1 AND u.email_verified_at IS NOT NULL) \
+                            OR ($2 AND EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = u.id))) \
                        AND extract(hour FROM now() AT TIME ZONE COALESCE(u.timezone, 'UTC'))::int - u.reminder_hour \
                            BETWEEN 0 AND 1 \
                        AND u.reminded_on IS DISTINCT FROM {LOCAL_TODAY} \
                        AND NOT EXISTS (SELECT 1 FROM study_days s \
                                        WHERE s.user_id = u.id AND s.day = {LOCAL_TODAY} AND s.goal_met) \
-                     RETURNING u.id, u.email, u.display_name, u.daily_minutes, {LOCAL_TODAY} AS today"
+                     RETURNING u.id, u.email, u.display_name, u.daily_minutes, {LOCAL_TODAY} AS today, \
+                               ($1 AND u.email_verified_at IS NOT NULL) AS by_email"
                 ),
-                [],
+                [mailer.enabled().into(), push.enabled().into()],
             ))
             .await?;
-        let mut sent = 0;
+        let mut reached = 0;
         for r in rows {
             let (id, to, name): (Uuid, String, String) =
                 (r.try_get("", "id")?, r.try_get("", "email")?, r.try_get("", "display_name")?);
             let (goal, today): (i16, NaiveDate) = (r.try_get("", "daily_minutes")?, r.try_get("", "today")?);
             let days = activity::days(&self.db, id, today).await?;
             let streak = activity::streak(&days, today);
-            let message = reminder(&to, &name, goal, streak.days, days.contains(&today), origin);
-            match mailer.send(&message).await {
-                Ok(()) => sent += 1,
-                Err(e) => tracing::warn!(error = %e, "daily reminder email failed"),
+            let active_today = days.contains(&today);
+            let mut ok = false;
+            if r.try_get::<bool>("", "by_email")? {
+                match mailer.send(&reminder(&to, &name, goal, streak.days, active_today, origin)).await {
+                    Ok(()) => ok = true,
+                    Err(e) => tracing::warn!(error = %e, "daily reminder email failed"),
+                }
             }
+            if push.enabled() {
+                let how = super::push::Delivery { ttl: std::time::Duration::from_secs(4 * 3600), topic: Some("daily") };
+                match push.send(id, &reminder_notification(goal, streak.days, active_today, origin), how).await {
+                    Ok(sent) => ok |= sent.delivered > 0,
+                    Err(e) => tracing::warn!(error = %e, "daily reminder notification failed"),
+                }
+            }
+            reached += usize::from(ok);
         }
-        Ok(sent)
+        Ok(reached)
     }
 }
 
@@ -924,7 +949,9 @@ fn calendar(
         .collect()
 }
 
-fn reminder(to: &str, name: &str, goal: i16, streak: u32, active_today: bool, origin: &str) -> email::Email {
+/// The reminder's message, one paragraph each: the goal, and the streak
+/// when today would break it.
+fn reminder_paragraphs(goal: i16, streak: u32, active_today: bool) -> Vec<String> {
     let mut paragraphs = vec![format!(
         "Your {goal} minutes for today are still open. A short review and one coding problem will cover most of it."
     )];
@@ -932,9 +959,27 @@ fn reminder(to: &str, name: &str, goal: i16, streak: u32, active_today: bool, or
         let days = if streak == 1 { "1 day".to_string() } else { format!("{streak} days") };
         paragraphs.push(format!("Your streak is at {days}. Finishing any step today keeps it going."));
     }
+    paragraphs
+}
+
+const REMINDER_TITLE: &str = "Your Ascend study for today";
+
+/// The reminder as a notification: the same message, opening today's plan.
+/// Its tag makes a new day's reminder replace one still on the screen.
+fn reminder_notification(goal: i16, streak: u32, active_today: bool, origin: &str) -> super::push::Notification {
+    super::push::Notification {
+        title: REMINDER_TITLE.into(),
+        body: reminder_paragraphs(goal, streak, active_today).join(" "),
+        tag: "daily-reminder".into(),
+        url: format!("{origin}/dashboard"),
+    }
+}
+
+fn reminder(to: &str, name: &str, goal: i16, streak: u32, active_today: bool, origin: &str) -> email::Email {
+    let paragraphs = reminder_paragraphs(goal, streak, active_today);
     email::notice(
         to,
-        "Your Ascend study for today",
+        REMINDER_TITLE,
         &format!("Hi {name},"),
         &paragraphs,
         &format!("{origin}/dashboard"),
@@ -1072,5 +1117,18 @@ mod tests {
         // No minutes: no actual pace.
         let p = pace(today, 0, 10.0, 0, None);
         assert_eq!((p.actual_hours_per_week, p.weeks_at_actual, p.weeks_at_planned), (None, None, None));
+    }
+
+    #[test]
+    fn the_reminder_notification_says_what_the_email_says() {
+        let n = reminder_notification(15, 1, false, "https://ascend.test");
+        assert_eq!(n.title, "Your Ascend study for today");
+        assert_eq!(
+            n.body,
+            "Your 15 minutes for today are still open. A short review and one coding problem will cover most of it. \
+             Your streak is at 1 day. Finishing any step today keeps it going."
+        );
+        assert_eq!((n.tag.as_str(), n.url.as_str()), ("daily-reminder", "https://ascend.test/dashboard"));
+        assert!(!reminder_notification(15, 1, true, "https://ascend.test").body.contains("streak"));
     }
 }

@@ -73,13 +73,13 @@ versions the projects' own manifests declare, not the builder's pins.
 
 ## Data
 
-Twenty-eight tables in twenty-two append-only migrations (`migration/src`):
+Twenty-nine tables in twenty-three append-only migrations (`migration/src`):
 
 | Area | Tables |
 |---|---|
 | Identity and security | `users`, `sessions`, `login_devices`, `email_tokens`, `rate_limits` (unlogged), `invites`, `invite_redemptions` |
 | Learning | `lesson_progress`, `module_preferences`, `quiz_attempts`, `submissions`, `activity_days`, `review_items`, `track_enrolments` |
-| Daily goal | `study_days`, `badges` |
+| Daily goal | `study_days`, `badges`, `push_subscriptions` |
 | Audio | `audio_feeds`, `audio_listens`, `audio_reviews` |
 | AI | `conversations`, `messages`, `ai_usage`, `interviews` |
 | Community and admin | `comments`, `content_reports`, `admin_audit`, `admin_digest_weeks`, `admin_preferences` |
@@ -93,8 +93,9 @@ day is the learner's own calendar day in the IANA zone on their account (`users.
 browser and validated against `pg_timezone_names`); Postgres does the conversion.
 
 The daily goal (`crates/core/src/services/daily.rs`, `GET /api/daily`) sits on top of these. A learner
-sets a goal in minutes of active study (`users.daily_minutes`). While a lesson, problem or review page is
-open, visible and in use, the browser posts a beat once a minute (`web/src/lib/useStudyBeat.ts`); the server
+sets a goal in minutes of active study (`users.daily_minutes`). While a lesson, problem, review, mock interview
+or coach page is open, visible and in use, or while audio plays on the listening page (visible or not), the
+browser posts a beat once a minute (`web/src/lib/useStudyBeat.ts`); the server
 counts at most one minute per 50 seconds into `study_days`, one row per learner per local day, and marks
 the day's goal met there. The streak is unchanged in kind: it counts `activity_days` (a completed step), so
 time on a page fills the goal but never the streak, and one missed day a week is forgiven
@@ -110,10 +111,25 @@ estimates the minutes left from the share of the lesson's text after it, and is 
 section was read or a lesson finished. The overview also gives the pace: the roadmap's remaining hours at
 the weekly hours the learner planned (`users.weekly_hours`) and at the hours a week they actually studied
 over the last 28 days. Badges are awarded
-when the overview is read and stored in `badges`. An opt-in reminder email goes out from the hourly
-maintenance loop at the learner's chosen local hour (`users.reminder_hour`) to verified addresses whose
-goal is still open; `users.reminded_on` is claimed before sending so replicas never send twice.
-`study_days` expires with `activity_days` after 400 days.
+when the overview is read and stored in `badges`. An opt-in reminder goes out from the hourly
+maintenance loop at the learner's chosen local hour (`users.reminder_hour`) while their goal is still open,
+through every channel they have: email to a confirmed address when Resend is set up, and a push
+notification to each device where they turned notifications on when VAPID keys are set. A learner with
+neither is not claimed; `users.reminded_on` is claimed before sending so replicas never send twice, and a
+failed send is not retried. `study_days` expires with `activity_days` after 400 days.
+
+Push (`crates/core/src/services/push.rs`, the crypto in `crates/core/src/webpush.rs`) is Web Push with
+VAPID: the profile page registers the service worker (`web/public/sw.js`, which only shows notifications
+and opens the app; no fetch handler, no cache) when a learner turns notifications on, subscribes with the
+browser's push service and saves the subscription in `push_subscriptions` (m0024: endpoint, the two
+client keys, cascading; at most ten per learner, the least recently reached dropped first). To send, the
+server encrypts the message to the device's keys (`aes128gcm`, RFC 8291), signs an ES256 token naming the
+push service (RFC 8292) and POSTs it to the endpoint, so the vendor sees that a message went to a device
+but not its content. Endpoints come from the client, so only `https` URLs on the known push services'
+hosts are accepted when saved and again before each send, redirects are not followed and a send gives up
+after eight seconds. A 404 or 410 deletes the subscription; other failures keep it. The cryptography is
+pure Rust on RustCrypto (`p256`, `aes-gcm`, `hkdf`). Routes: `GET /api/push/key`,
+`GET|POST|DELETE /api/push/subscriptions`, `POST /api/push/test` (ten an hour per account).
 
 Content is **not** in the database. Rows reference content by stable slug (`track/module/lesson`), so
 lessons can be edited and redeployed without a migration, and progress survives re-ordering.
@@ -270,7 +286,8 @@ with a JSON fence (` ```viz {"type": "graph", "algorithm": "dijkstra", …} `).
 ## Operations
 
 - **Config** is read once from the environment and validated at boot (`crates/core/src/config.rs`);
-  production refuses to start with insecure cookies, or with `RESEND_API_KEY` but no `EMAIL_FROM`.
+  production refuses to start with insecure cookies, with `RESEND_API_KEY` but no `EMAIL_FROM`, or with
+  one VAPID key without the other or a pair that does not match.
 - **Logs** are JSON in production, one line per request with the request ID.
 - **Metrics and traces** (`crates/core/src/metrics.rs`, `crates/api/src/telemetry.rs`) are pushed over
   OTLP when `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT` are set: request durations by route template
@@ -280,13 +297,13 @@ with a JSON fence (` ```viz {"type": "graph", "algorithm": "dijkstra", …} `).
   SLOs and alerts: [SLO.md](SLO.md); what to do when one fires: [RUNBOOK.md](RUNBOOK.md).
 - **Health**: `/api/healthz` (liveness) and `/api/readyz` (database reachable, AI configured, content
   version, build). Railway gates rollouts on `/api/readyz`. `/api/features` tells the UI which optional
-  features (AI, email) this deployment has.
+  features (AI, email, audio, push) this deployment has.
 - **Migrations** run on boot before the server binds; a failing migration exits non-zero and the previous
   deployment keeps serving.
 - **Shutdown** drains in-flight requests on SIGTERM (25 s), then background work (30 s), inside Railway's
   60 s drain window; tested in `crates/api/tests/shutdown.rs`.
 - **Maintenance**, hourly on every replica: sweep expired sessions and email links, prune rate-limit state,
-  send the weekly admin digest and the daily reminder emails when due, and run the retention round
+  send the weekly admin digest and the daily reminders (email and push) when due, and run the retention round
   (`crates/core/src/services/retention.rs`), which one replica at a time takes through an advisory lock.
 
 ## Deployment

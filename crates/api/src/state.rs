@@ -44,6 +44,8 @@ pub struct AppState {
     pub content_etag: Arc<str>,
     /// Sends password-reset and verification links.
     pub mailer: ascend_core::email::Mailer,
+    /// Push notifications (the daily reminder's second channel).
+    pub push: ascend_core::services::push::PushService,
 }
 
 pub async fn connect_db(config: &Config) -> anyhow::Result<DatabaseConnection> {
@@ -279,6 +281,7 @@ impl AppState {
             tasks: tokio_util::task::TaskTracker::new(),
             content_etag: crate::build_info::content_etag(&curriculum.version, crate::app::index_html()).into(),
             mailer,
+            push: ascend_core::services::push::PushService::new(db.clone(), config.push.as_ref())?,
             config,
             db,
             curriculum,

@@ -26,7 +26,7 @@ export default function Privacy() {
       <ul>
         <li>
           <strong>Your account:</strong> email address, display name, optional target company, level and weekly hours, preferred language,
-          time zone, daily goal in minutes, the hour for the reminder email if you turn it on, and the last day a reminder was sent. The password
+          time zone, daily goal in minutes, the hour for the daily reminder if you turn it on, and the last day a reminder was sent. The password
           is stored only as an Argon2id hash; we never see it.
         </li>
         <li>
@@ -35,9 +35,14 @@ export default function Privacy() {
           each, quiz answers, code you submit for grading and the result (you can see your
           past attempts under each exercise and problem), activity days (for
           your streak), minutes of active study, the number of review questions you answer each day and which of them were new to you, the number of lesson sections you reach each day (for your daily goal; a minute counts while a lesson,
-          problem or review page is open and in use, and what you did in it is not recorded), the badges you earn and when, where you are in each audio episode and which you have finished, your daily review schedule (which quiz questions
+          problem, review, mock interview or coach page is open and in use, or while an audio episode plays on the listening page, and what you did in it is not recorded), the badges you earn and when, where you are in each audio episode and which you have finished, your daily review schedule (which quiz questions
           are due when, and the ones you mark as missed), comments you post, problems you report in lessons and problems (a report on a coding problem includes your latest attempt at it), conversations with
           the AI coach, and mock interview transcripts and grades. If you joined with an invite, which invite it was.
+        </li>
+        <li>
+          <strong>Notifications:</strong> for each device where you turn notifications on, the push subscription your browser gives us: the
+          address its push service assigned to that device and the keys to encrypt messages to it, with when you turned it on and when a
+          reminder last reached it.
         </li>
         <li>
           <strong>Security records:</strong> sign-in sessions and recognised browsers (only as hashes of random tokens), single-use email
@@ -90,6 +95,25 @@ export default function Privacy() {
           the message.
         </li>
         <li>
+          Your browser's push service delivers the daily reminder as a notification if you turn notifications on for a device: Google (
+          <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">
+            privacy policy
+          </a>
+          ) for Chrome and most other browsers, Mozilla (
+          <a href="https://www.mozilla.org/privacy/firefox/" target="_blank" rel="noreferrer">
+            privacy notice
+          </a>
+          ) for Firefox, Apple (
+          <a href="https://www.apple.com/legal/privacy/" target="_blank" rel="noreferrer">
+            privacy policy
+          </a>
+          ) for Safari and Microsoft (
+          <a href="https://www.microsoft.com/privacy/privacystatement" target="_blank" rel="noreferrer">
+            privacy statement
+          </a>
+          ) for Edge. It receives each message encrypted, so it can see that a message was sent to your device and when, but not what it says.
+        </li>
+        <li>
           <a href="https://haveibeenpwned.com/Privacy" target="_blank" rel="noreferrer">
             Have I Been Pwned
           </a>{" "}
@@ -119,13 +143,17 @@ export default function Privacy() {
         <li>Problem reports: until a year after they are resolved or dismissed. If you delete your account, reports you sent stay, without your name.</li>
         <li>Sessions: signed out after 14 days unused, and after 30 days in any case. Recognised browsers: forgotten after a year unused.</li>
         <li>Email links: expire after one hour (password reset) or seven days (address confirmation), and are deleted when used or expired.</li>
+        <li>
+          Push subscriptions: until you turn notifications off on that device, its push service reports the subscription gone, or you delete
+          your account.
+        </li>
         <li>Everything else, such as your profile, progress (including how far you have read in each lesson), quiz answers and badges: until you delete your account.</li>
       </ul>
 
       <h2>Your choices</h2>
       <p>
-        You can change your profile at any time on the <Link to="/profile">profile page</Link>, including turning the daily reminder email off,
-        sign out every device there, and delete your account. Deleting it removes your progress, submissions, coach conversations, interviews and sessions immediately. Comments you posted
+        You can change your profile at any time on the <Link to="/profile">profile page</Link>, including turning the daily reminder off and turning
+        notifications off on a device, sign out every device there, and delete your account. Deleting it removes your progress, submissions, coach conversations, interviews and sessions immediately. Comments you posted
         stay so that replies keep their context, shown as written by a deleted user.
       </p>
 

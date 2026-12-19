@@ -283,7 +283,10 @@ sequenceDiagram
     RP->>L1: PIM join (10.255.1.11, 239.1.1.100)
     L1->>RP: native multicast
     RP->>L1: Register-Stop
-    Note over L1,RP: 5 s before the 60 s suppression timer ends, a null Register probes; Register-Stop answers
+    loop every 60 s (suppression timer)
+        L1->>RP: null Register, 5 s before the timer ends
+        RP->>L1: Register-Stop
+    end
 ```
 
 Leaves may then switch to source trees: `leaf3.ams` sends an `(S,G)` join along its unicast path to 10.255.1.11. In a Clos (the leaf-spine design where every leaf connects to every spine, [Clos and leaf-spine](/learn/fabric-networking/fabric-architecture/clos-and-leaf-spine)) that path has two equal-cost next hops, `spine1.ams` and `spine2.ams`, and PIM picks one per tree, never per packet (by default often the neighbour with the highest address; with multicast multipath, a hash of source and group). Different trees can land on different spines, but each tree takes one path, so a heavy group is pinned to one spine where unicast would spread across all of them. The visualisation stays on the shared tree, which is why `spine2.ams` holds no state there.
