@@ -3,7 +3,7 @@ import { Link, Navigate } from "react-router";
 import { useAuth } from "../lib/auth";
 import { useCurriculum, useDaily, useDismissNewBadges, useProgress, useRoadmap } from "../lib/queries";
 import { Card, ErrorBox, PageTitle, Progress, Spinner } from "../components/ui";
-import { ActivityCalendar, Badges, freezeNote, TodayCard } from "../components/Daily";
+import { ActivityCalendar, Badges, freezeNote, paceText, TodayCard } from "../components/Daily";
 import { addDays } from "../lib/days";
 import { formatHours } from "../lib/utils";
 
@@ -24,9 +24,14 @@ export default function Dashboard() {
   const tracks = curriculum.data.tracks.filter((t) => !t.elective || enrolled.has(t.slug));
   const streak = daily.data?.streak.days ?? p.streak_days;
   const note = daily.data ? freezeNote(daily.data, addDays(daily.data.day, -1)) : null;
-  const pace = (
+  const pace = daily.data ? (
     <>
-      {formatHours(r.remaining_hours)} of the roadmap remaining · about {Math.ceil(r.weeks_at_current_pace)} weeks at your pace
+      {paceText(daily.data.pace)}
+      {daily.data.pace.actual_hours_per_week !== null ? <span className="block">Your pace counts the time you spend working in the app.</span> : null}
+    </>
+  ) : (
+    <>
+      {formatHours(r.remaining_hours)} of the roadmap remaining · about {Math.ceil(r.weeks_at_current_pace)} weeks at your planned {user?.weekly_hours} h a week
     </>
   );
   return (

@@ -4,8 +4,8 @@ import { Award, BookOpen, CheckCircle2, Circle, Code2, Lock, RotateCcw, X } from
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { calendarGrid, formatDay, type CalendarCell } from "../lib/days";
-import type { Daily, DailyBadge, LessonPlan } from "../lib/types";
-import { cn, difficultyColor } from "../lib/utils";
+import type { Daily, DailyBadge, LessonPlan, Pace } from "../lib/types";
+import { cn, difficultyColor, formatHours } from "../lib/utils";
 import { Badge, Card } from "./ui";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -71,17 +71,49 @@ function PlanRow({ to, icon, label, detail, done, muted, testId }: { to?: string
   );
 }
 
+/** Where a lesson step opens: at the section to continue at, if any. */
+export function lessonLink(lesson: LessonPlan): string {
+  return lesson.continue_at ? `/learn/${lesson.slug}#${lesson.continue_at.id}` : `/learn/${lesson.slug}`;
+}
+
+/** "Continue at <section> · next section about 8 min · 31 min left". Minutes
+ *  only when the lesson states its length. */
+export function continueText(lesson: LessonPlan): string | null {
+  if (!lesson.continue_at) return null;
+  const parts = [`Continue at ${lesson.continue_at.title}`];
+  if (lesson.minutes > 0) parts.push(`next section about ${lesson.next_section_minutes} min`, `${lesson.minutes_left} min left`);
+  return parts.join(" · ");
+}
+
 function LessonDetail({ lesson }: { lesson: LessonPlan }) {
+  const resume = continueText(lesson);
   return (
     <>
       {lesson.title}
       <span className="text-xs text-muted">
         {" "}
         · {lesson.module_title}
-        {lesson.minutes > 0 ? ` · ${lesson.minutes} min` : ""}
+        {lesson.minutes > 0 && !resume ? ` · ${lesson.minutes} min` : ""}
       </span>
+      {resume ? <span className="block text-xs text-muted">{resume}</span> : null}
     </>
   );
+}
+
+/** The roadmap's remaining hours at the planned pace and, once there are
+ *  study minutes, at the pace actually kept. */
+export function paceText(pace: Pace): string {
+  const weeks = (w: number) => plural(Math.max(1, Math.ceil(w)), "week");
+  const remaining = `${formatHours(pace.remaining_hours)} of the roadmap remaining`;
+  if (pace.remaining_hours <= 0) return remaining;
+  const parts = [remaining];
+  if (pace.weeks_at_planned !== null) parts.push(`about ${weeks(pace.weeks_at_planned)} at your planned ${pace.planned_hours_per_week} h a week`);
+  if (pace.weeks_at_actual !== null && pace.actual_hours_per_week !== null) {
+    const span = pace.measured_days >= 28 ? "over the last 4 weeks" : "so far";
+    const perWeek = pace.actual_hours_per_week >= 0.1 ? `${pace.actual_hours_per_week} h` : "under 0.1 h";
+    parts.push(`about ${weeks(pace.weeks_at_actual)} at your pace ${span} (${perWeek} a week)`);
+  }
+  return parts.join(" · ");
 }
 
 export function TodayCard({ daily, footer }: { daily: Daily; footer?: ReactNode }) {
@@ -133,10 +165,11 @@ export function TodayCard({ daily, footer }: { daily: Daily; footer?: ReactNode 
           )}
           {lesson ? (
             <PlanRow
-              to={`/learn/${lesson.slug}`}
+              to={lessonLink(lesson)}
               testId="continue"
               icon={<BookOpen className="h-4 w-4" />}
               label="Read"
+              done={lesson.done}
               detail={<LessonDetail lesson={lesson} />}
             />
           ) : (
@@ -150,9 +183,10 @@ export function TodayCard({ daily, footer }: { daily: Daily; footer?: ReactNode 
           {electives.map((e) => (
             <PlanRow
               key={e.track_slug}
-              to={`/learn/${e.slug}`}
+              to={lessonLink(e)}
               icon={<BookOpen className="h-4 w-4" />}
               label={`Read · ${e.track_title}`}
+              done={e.done}
               detail={<LessonDetail lesson={e} />}
             />
           ))}

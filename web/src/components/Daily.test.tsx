@@ -2,7 +2,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Daily } from "../lib/types";
-import { ActivityCalendar, Badges, freezeNote, TodayCard } from "./Daily";
+import { ActivityCalendar, Badges, freezeNote, paceText, TodayCard } from "./Daily";
+
+/** A lesson step not yet started. */
+const UNREAD = { continue_at: null, sections_reached: 0, sections_total: 3, minutes_left: 12, next_section_minutes: 4, done: false };
 
 const daily = (over: Partial<Daily> = {}): Daily => ({
   day: "2026-12-12",
@@ -12,13 +15,14 @@ const daily = (over: Partial<Daily> = {}): Daily => ({
   streak: { days: 3, longest: 5, frozen: [], freeze_available: true },
   review: { done: 0, remaining: 4 },
   code: { kind: "problem", slug: "two-sum", title: "Two Sum", difficulty: "easy", path: "/practice/two-sum", attempted: false, passed: false, again: false },
-  lesson: { slug: "basics/intro/hello", title: "Hello", module_title: "Intro", minutes: 12 },
+  lesson: { slug: "basics/intro/hello", title: "Hello", module_title: "Intro", minutes: 12, ...UNREAD },
   electives: [],
   calendar: [{ day: "2026-12-10", minutes: 20, active: true, goal_met: true, frozen: false }],
   badges: [
     { id: "goal-1", title: "First full day", description: "Met your daily goal", earned_at: "2026-12-10T09:00:00Z", new: true },
     { id: "goal-10", title: "Ten full days", description: "Met your daily goal on 10 days", earned_at: null, new: false },
   ],
+  pace: { planned_hours_per_week: 8, actual_hours_per_week: null, measured_days: 28, remaining_hours: 20, weeks_at_planned: 2.5, weeks_at_actual: null },
   ...over,
 });
 
@@ -49,8 +53,8 @@ describe("the Today card", () => {
 
   it("offers each enrolled elective's next lesson after the core one", () => {
     const electives = [
-      { track_slug: "rust", track_title: "Rust", slug: "rust/errors/question-mark", title: "The ? operator", module_title: "Errors", minutes: 25 },
-      { track_slug: "go", track_title: "Go", slug: "go/concurrency/goroutines", title: "Goroutine lifetimes", module_title: "Concurrency", minutes: 0 },
+      { track_slug: "rust", track_title: "Rust", slug: "rust/errors/question-mark", title: "The ? operator", module_title: "Errors", minutes: 25, ...UNREAD },
+      { track_slug: "go", track_title: "Go", slug: "go/concurrency/goroutines", title: "Goroutine lifetimes", module_title: "Concurrency", minutes: 0, ...UNREAD },
     ];
     render(<TodayCard daily={daily({ electives })} />, { wrapper: MemoryRouter });
     const rust = screen.getByRole("link", { name: /Read · Rust.*The \? operator.*Errors · 25 min/ });
@@ -66,6 +70,39 @@ describe("the Today card", () => {
   it("explains an empty review", () => {
     render(<TodayCard daily={daily({ review: { done: 0, remaining: 0 } })} />, { wrapper: MemoryRouter });
     expect(screen.getByText("Nothing due yet")).toBeTruthy();
+  });
+
+  it("continues a lesson at the section reached, and ticks it once read today", () => {
+    const lesson = {
+      ...daily().lesson!,
+      minutes: 40,
+      continue_at: { id: "the-write-path", title: "The write path" },
+      sections_reached: 2,
+      minutes_left: 31,
+      next_section_minutes: 8,
+    };
+    const { rerender } = render(<TodayCard daily={daily({ lesson })} />, { wrapper: MemoryRouter });
+    const link = screen.getByTestId("continue");
+    expect(link.getAttribute("href")).toBe("/learn/basics/intro/hello#the-write-path");
+    expect(link.textContent).toContain("Continue at The write path · next section about 8 min · 31 min left");
+    expect(link.textContent).not.toContain("Done");
+    rerender(<TodayCard daily={daily({ lesson: { ...lesson, done: true } })} />);
+    expect(screen.getByTestId("continue").textContent).toContain("Done");
+  });
+});
+
+describe("the pace line", () => {
+  const pace = daily().pace;
+  it("gives the planned pace alone until there are study minutes", () => {
+    expect(paceText(pace)).toBe("20 h of the roadmap remaining · about 3 weeks at your planned 8 h a week");
+  });
+
+  it("adds the pace actually kept", () => {
+    const kept = { ...pace, remaining_hours: 298.7, weeks_at_planned: 37.3, actual_hours_per_week: 2.1, weeks_at_actual: 142.2 };
+    expect(paceText(kept)).toBe(
+      "298.7 h of the roadmap remaining · about 38 weeks at your planned 8 h a week · about 143 weeks at your pace over the last 4 weeks (2.1 h a week)",
+    );
+    expect(paceText({ ...kept, measured_days: 10 })).toContain("at your pace so far (2.1 h a week)");
   });
 });
 

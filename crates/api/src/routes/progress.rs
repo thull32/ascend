@@ -1,4 +1,4 @@
-use ascend_core::services::progress::{LessonStatus, ModulePreference, ProgressSummary};
+use ascend_core::services::progress::{LessonStatus, ModulePreference, ProgressSummary, ReadingPosition};
 use ascend_core::services::quiz::{GradeInput, GradeResult};
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
@@ -13,6 +13,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/progress", get(summary))
         .route("/progress/lessons/{track}/{module}/{lesson}", put(set_lesson))
+        .route("/progress/lessons/{track}/{module}/{lesson}/position", put(set_position))
         .route("/progress/modules/{track}/{module}", put(set_module))
         .route("/quizzes/{track}/{module}/{lesson}/grade", post(grade))
         .route("/quizzes/{track}/{module}/{lesson}/generated", post(record_generated))
@@ -34,6 +35,23 @@ async fn set_lesson(
     AppJson(body): AppJson<LessonBody>,
 ) -> ApiResult<Json<ascend_core::entities::lesson_progress::Model>> {
     Ok(Json(state.progress.set_lesson_status(user.id, &format!("{t}/{m}/{l}"), body.status).await?))
+}
+
+#[derive(Deserialize)]
+struct PositionBody {
+    /// The id of a level-2 heading of the lesson.
+    heading: String,
+}
+
+/// The learner scrolled past a section heading; see
+/// `ProgressService::advance_position`.
+async fn set_position(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((t, m, l)): Path<(String, String, String)>,
+    AppJson(body): AppJson<PositionBody>,
+) -> ApiResult<Json<ReadingPosition>> {
+    Ok(Json(state.progress.advance_position(user.id, &format!("{t}/{m}/{l}"), &body.heading).await?))
 }
 
 #[derive(Deserialize)]

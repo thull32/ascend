@@ -73,7 +73,7 @@ versions the projects' own manifests declare, not the builder's pins.
 
 ## Data
 
-Twenty-eight tables in twenty-one append-only migrations (`migration/src`):
+Twenty-eight tables in twenty-two append-only migrations (`migration/src`):
 
 | Area | Tables |
 |---|---|
@@ -101,7 +101,15 @@ time on a page fills the goal but never the streak, and one missed day a week is
 (`services/activity.rs`). Today's plan offers a short text review (up to eight questions on the same Leitner
 schedule as the audio review, `review_items`; at most five new questions a day and two from one lesson,
 counted in `study_days.introduced`), one coding problem, the core roadmap's next lesson and the next lesson of
-each elective track the learner is enrolled in. Badges are awarded
+each elective track the learner is enrolled in. A lesson step picks up where the learner stopped: the lesson
+page reports the furthest section heading (a level-2 heading) scrolled past, and the server keeps it in
+`lesson_progress.read_position` (m0022), moving it only forward (`services/reading.rs`). An advance at least
+20 seconds after the one before (or after the lesson was opened) counts as a section read: into
+`study_days.sections_read` and, as a completed step, into `activity_days`. The step links to that heading,
+estimates the minutes left from the share of the lesson's text after it, and is done for the day once a
+section was read or a lesson finished. The overview also gives the pace: the roadmap's remaining hours at
+the weekly hours the learner planned (`users.weekly_hours`) and at the hours a week they actually studied
+over the last 28 days. Badges are awarded
 when the overview is read and stored in `badges`. An opt-in reminder email goes out from the hourly
 maintenance loop at the learner's chosen local hour (`users.reminder_hour`) to verified addresses whose
 goal is still open; `users.reminded_on` is claimed before sending so replicas never send twice.

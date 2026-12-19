@@ -203,6 +203,19 @@ export interface ProgressSummary {
   module_preferences: Record<string, ModulePreference>;
   last_lesson: string | null;
   per_track: { track_slug: string; completed: number; total: number }[];
+  /** Lesson slug to the id of the furthest section heading reached in it. */
+  positions: Record<string, string>;
+}
+
+/** PUT /progress/lessons/<slug>/position. */
+export interface ReadingPosition {
+  heading: string | null;
+  sections_reached: number;
+  sections_total: number;
+  /** The report moved the position forward. */
+  advanced: boolean;
+  /** The advance counted as a section read today. */
+  counted: boolean;
 }
 
 export interface RoadmapModule {
@@ -445,6 +458,27 @@ export interface LessonPlan {
   title: string;
   module_title: string;
   minutes: number;
+  /** The furthest section reached, where reading picks up; null before the first. */
+  continue_at: { id: string; title: string } | null;
+  sections_reached: number;
+  sections_total: number;
+  /** The rest of the lesson from where to continue, at least 1. */
+  minutes_left: number;
+  /** The section to read next, at least 1. */
+  next_section_minutes: number;
+  /** A new section read, or a lesson of the same path finished, today. */
+  done: boolean;
+}
+
+/** The roadmap's remaining hours at the planned and the actual weekly pace. */
+export interface Pace {
+  planned_hours_per_week: number;
+  /** Over the last `measured_days` days; null with no study minutes. */
+  actual_hours_per_week: number | null;
+  measured_days: number;
+  remaining_hours: number;
+  weeks_at_planned: number | null;
+  weeks_at_actual: number | null;
 }
 
 export interface ElectiveLessonPlan extends LessonPlan {
@@ -489,6 +523,7 @@ export interface Daily {
   calendar: CalendarDay[];
   /** The whole catalogue, earned or not. */
   badges: DailyBadge[];
+  pace: Pace;
 }
 
 export interface DailyBeat {

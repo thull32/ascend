@@ -7,7 +7,12 @@
 //! * **The plan.** Reading alone does not make a day: [`Daily`] offers a
 //!   short text review (the same Leitner schedule as the audio review, see
 //!   [`super::review`]), one coding problem and the next lesson, plus the
-//!   next lesson of each elective track the learner is enrolled in.
+//!   next lesson of each elective track the learner is enrolled in. A
+//!   lesson step continues at the furthest section reached and estimates
+//!   the minutes left ([`super::reading`]); it is done for the day once a
+//!   new section counted as read, or a lesson was finished.
+//! * **Pace.** The roadmap's remaining hours at the weekly hours the
+//!   learner planned and at the minutes they actually studied lately.
 //! * **Streak.** Unchanged: a day with any completed step
 //!   ([`super::activity`]), with one missed day a week forgiven. Time on a
 //!   page counts toward the goal, not the streak.
@@ -24,6 +29,7 @@ use uuid::Uuid;
 
 use super::activity::{self, LOCAL_TODAY, Streak};
 use super::progress::ProgressSummary;
+use super::reading::{self, Estimate};
 use super::review::{self, GAP_DAYS, MAX_NEW, NEW_PER_LESSON, TARGET};
 use super::roadmap::{RoadmapElective, RoadmapNext};
 use crate::content::Curriculum;
@@ -58,6 +64,7 @@ pub struct Daily {
     /// Days with anything on them, oldest first; a day not listed is empty.
     pub calendar: Vec<CalendarDay>,
     pub badges: Vec<Badge>,
+    pub pace: Pace,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,7 +97,35 @@ pub struct LessonPlan {
     pub title: String,
     pub module_title: String,
     pub minutes: u32,
+    /// Where reading continues and how long the rest should take.
+    #[serde(flatten)]
+    pub reading: Estimate,
+    /// Read today: the learner reached a new section of this lesson today
+    /// that counted as read, or finished a lesson of the same path (the
+    /// core tracks, or this elective) today.
+    pub done: bool,
 }
+
+/// How long the rest of the roadmap takes, at the pace the learner planned
+/// and at the pace they have kept.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Pace {
+    /// `users.weekly_hours`.
+    pub planned_hours_per_week: f32,
+    /// Minutes of active study over the last [`PACE_DAYS`] days, as hours a
+    /// week; `None` with no minutes in that time.
+    pub actual_hours_per_week: Option<f32>,
+    /// Days the actual pace is measured over: [`PACE_DAYS`], or the days
+    /// since the first day with study minutes when that is more recent (a
+    /// week at least is divided by).
+    pub measured_days: i64,
+    pub remaining_hours: f32,
+    pub weeks_at_planned: Option<f32>,
+    pub weeks_at_actual: Option<f32>,
+}
+
+/// The window the actual pace is measured over.
+pub const PACE_DAYS: i64 = 28;
 
 /// An enrolled elective's next lesson: its track, then the lesson's own
 /// fields, as in [`LessonPlan`].
@@ -223,6 +258,17 @@ struct Today {
     introduced: Vec<String>,
 }
 
+/// Today's reading, for the lesson steps.
+#[derive(Default)]
+struct ReadingToday {
+    /// Lesson slug to its reading position and whether it moved today.
+    positions: HashMap<String, (String, bool)>,
+    /// Lessons finished today.
+    completed_today: Vec<String>,
+    /// `study_days.sections_read` today.
+    sections_today: i16,
+}
+
 /// `study_days.introduced`, a JSON array of question ids.
 fn introduced_from(row: &QueryResult) -> Result<Vec<String>, DbErr> {
     let value: serde_json::Value = row.try_get("", "introduced")?;
@@ -294,6 +340,8 @@ impl DailyService {
     /// Everything the Today card, calendar and badges need. `next_lesson` is
     /// the core roadmap's; `electives` are the roadmap's elective tracks,
     /// of which the enrolled ones with a lesson left are offered too.
+    /// `weekly_hours` and `remaining_hours` (the roadmap's) give the pace.
+    #[allow(clippy::too_many_arguments)]
     pub async fn overview(
         &self,
         user_id: Uuid,
@@ -301,6 +349,8 @@ impl DailyService {
         progress: &ProgressSummary,
         next_lesson: Option<RoadmapNext>,
         electives: Vec<RoadmapElective>,
+        weekly_hours: i16,
+        remaining_hours: f32,
     ) -> AppResult<Daily> {
         let day = activity::today(&self.db, user_id).await?;
         let active = activity::days(&self.db, user_id, day).await?;
@@ -349,15 +399,17 @@ impl DailyService {
             .await?;
 
         let remaining = self.pick(user_id, day, today.reviewed as usize, &today.introduced).await?.len();
-        let lesson = next_lesson.map(|n| self.lesson_plan(n));
+        let read = self.reading_today(user_id, day).await?;
+        let lesson = next_lesson.map(|n| self.lesson_plan(n, &read, None));
         let electives = electives
             .into_iter()
             .filter(|e| e.enrolled)
             .filter_map(|e| {
-                let lesson = self.lesson_plan(e.next_lesson?);
+                let lesson = self.lesson_plan(e.next_lesson?, &read, Some(&e.track_slug));
                 Some(ElectiveLessonPlan { track_slug: e.track_slug, track_title: e.track_title, lesson })
             })
             .collect();
+        let pace = self.pace(user_id, day, weekly_hours, remaining_hours).await?;
         Ok(Daily {
             day,
             goal_minutes,
@@ -370,16 +422,87 @@ impl DailyService {
             electives,
             calendar,
             badges,
+            pace,
         })
     }
 
-    fn lesson_plan(&self, next: RoadmapNext) -> LessonPlan {
+    /// The lesson step: where to continue and whether it is done today.
+    /// `elective` is the track of an elective's step, `None` for the core.
+    fn lesson_plan(&self, next: RoadmapNext, read: &ReadingToday, elective: Option<&str>) -> LessonPlan {
+        let lesson = self.curriculum.lesson(&next.slug);
+        let position = read.positions.get(&next.slug);
+        let reading =
+            lesson.as_deref().map_or_else(Estimate::default, |l| reading::estimate(l, position.map(|p| p.0.as_str())));
+        let read_here = position.is_some_and(|p| p.1) && read.sections_today > 0;
+        let finished_on_path = read.completed_today.iter().any(|slug| {
+            self.curriculum.lesson(slug).is_some_and(|l| match elective {
+                Some(track) => l.track_slug == track,
+                None => self.curriculum.track(&l.track_slug).is_some_and(|t| !t.elective),
+            })
+        });
         LessonPlan {
-            minutes: self.curriculum.lesson(&next.slug).map(|l| l.summary.minutes).unwrap_or_default(),
+            minutes: lesson.map(|l| l.summary.minutes).unwrap_or_default(),
             slug: next.slug,
             title: next.title,
             module_title: next.module_title,
+            reading,
+            done: read_here || finished_on_path,
         }
+    }
+
+    /// Reading positions, which moved today, the lessons finished today and
+    /// the sections counted as read today.
+    async fn reading_today(&self, user_id: Uuid, day: NaiveDate) -> AppResult<ReadingToday> {
+        let rows = self
+            .db
+            .query_all_raw(stmt(
+                "SELECT p.lesson_slug, p.read_position, \
+                   COALESCE((p.read_position_at AT TIME ZONE COALESCE(u.timezone, 'UTC'))::date = $2, false) AS moved, \
+                   COALESCE((p.completed_at AT TIME ZONE COALESCE(u.timezone, 'UTC'))::date = $2, false) AS finished \
+                 FROM lesson_progress p JOIN users u ON u.id = p.user_id \
+                 WHERE p.user_id = $1 AND (p.read_position IS NOT NULL OR p.completed_at IS NOT NULL)",
+                [user_id.into(), day.into()],
+            ))
+            .await?;
+        let mut read = ReadingToday::default();
+        for r in rows {
+            let slug: String = r.try_get("", "lesson_slug")?;
+            if r.try_get("", "finished")? {
+                read.completed_today.push(slug.clone());
+            }
+            if let Some(id) = r.try_get::<Option<String>>("", "read_position")? {
+                read.positions.insert(slug, (id, r.try_get("", "moved")?));
+            }
+        }
+        read.sections_today = self
+            .db
+            .query_one_raw(stmt(
+                "SELECT sections_read FROM study_days WHERE user_id = $1 AND day = $2",
+                [user_id.into(), day.into()],
+            ))
+            .await?
+            .map(|r| r.try_get("", "sections_read"))
+            .transpose()?
+            .unwrap_or(0);
+        Ok(read)
+    }
+
+    /// The pace figures, from the study minutes of the last [`PACE_DAYS`].
+    async fn pace(&self, user_id: Uuid, day: NaiveDate, weekly_hours: i16, remaining_hours: f32) -> AppResult<Pace> {
+        let row = self
+            .db
+            .query_one_raw(stmt(
+                "SELECT COALESCE(sum(minutes) FILTER (WHERE day > $2 AND day <= $3), 0)::bigint AS recent, \
+                        min(day) FILTER (WHERE minutes > 0) AS first \
+                 FROM study_days WHERE user_id = $1",
+                [user_id.into(), (day - Duration::days(PACE_DAYS)).into(), day.into()],
+            ))
+            .await?;
+        let (recent, first): (i64, Option<NaiveDate>) = match row {
+            Some(r) => (r.try_get("", "recent")?, r.try_get("", "first")?),
+            None => (0, None),
+        };
+        Ok(pace(day, weekly_hours, remaining_hours, recent, first))
     }
 
     /// Inserts the badges the learner has reached and returns the catalogue
@@ -754,6 +877,26 @@ fn parse(question: &str) -> Option<(&str, usize)> {
     (n >= 1).then_some((lesson, n))
 }
 
+/// The pace figures on `today`: `recent` minutes studied in the last
+/// [`PACE_DAYS`] days, the first day with minutes `first`. A learner who
+/// began more recently is measured over the days since, as at least a week.
+fn pace(today: NaiveDate, weekly_hours: i16, remaining_hours: f32, recent: i64, first: Option<NaiveDate>) -> Pace {
+    let tenth = |x: f32| (x * 10.0).round() / 10.0;
+    let measured_days = first.map_or(PACE_DAYS, |f| ((today - f).num_days() + 1).clamp(1, PACE_DAYS));
+    let weeks = (measured_days as f32 / 7.0).max(1.0);
+    let actual = (recent > 0).then(|| recent as f32 / 60.0 / weeks);
+    let planned = f32::from(weekly_hours);
+    let weeks_at = |per_week: f32| (per_week > 0.0).then(|| tenth(remaining_hours / per_week));
+    Pace {
+        planned_hours_per_week: planned,
+        actual_hours_per_week: actual.map(tenth),
+        measured_days,
+        remaining_hours,
+        weeks_at_planned: weeks_at(planned),
+        weeks_at_actual: actual.and_then(weeks_at),
+    }
+}
+
 fn calendar(
     today: NaiveDate,
     active: &[NaiveDate],
@@ -906,5 +1049,28 @@ mod tests {
         assert!(at_stake.text.contains("https://ascend.test/profile"));
         let safe = reminder("a@example.com", "Ada", 15, 4, true, "https://ascend.test");
         assert!(!safe.text.contains("streak"));
+    }
+
+    #[test]
+    fn the_pace_divides_recent_minutes_by_the_weeks_they_cover() {
+        let today = d("2026-12-19");
+        // 504 minutes over four weeks: 2.1 hours a week.
+        let p = pace(today, 8, 298.7, 504, Some(d("2026-01-01")));
+        assert_eq!(p.measured_days, 28);
+        assert_eq!(p.actual_hours_per_week, Some(2.1));
+        assert_eq!(p.weeks_at_planned, Some(37.3));
+        assert_eq!(p.weeks_at_actual, Some(142.2));
+
+        // Begun 14 days ago: two weeks, not four.
+        let p = pace(today, 8, 10.0, 240, Some(d("2026-12-06")));
+        assert_eq!((p.measured_days, p.actual_hours_per_week, p.weeks_at_actual), (14, Some(2.0), Some(5.0)));
+
+        // Begun today: a week at least.
+        let p = pace(today, 8, 10.0, 60, Some(today));
+        assert_eq!((p.measured_days, p.actual_hours_per_week), (1, Some(1.0)));
+
+        // No minutes: no actual pace.
+        let p = pace(today, 0, 10.0, 0, None);
+        assert_eq!((p.actual_hours_per_week, p.weeks_at_actual, p.weeks_at_planned), (None, None, None));
     }
 }

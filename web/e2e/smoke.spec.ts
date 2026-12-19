@@ -241,6 +241,44 @@ test.describe("authenticated flows", () => {
     await expect(calendar.getByRole("img").last()).toHaveAttribute("aria-label", /completed a step/);
   });
 
+  // Whether a section counts as read today (20 seconds after the one before)
+  // is covered by the API tests; this checks the position is saved and used.
+  test("reading position: a passed section is saved and the plan continues there", async ({ page }) => {
+    await register(page);
+    await page.goto("/dashboard");
+    // The page marks the lesson in progress once it knows the learner's
+    // progress, which is also when it starts watching the headings.
+    const opened = page.waitForResponse((r) => r.request().method() === "PUT" && /\/api\/progress\/lessons\/[^/]+\/[^/]+\/[^/]+$/.test(r.url()));
+    await page.getByTestId("continue").click();
+    await expect(page).toHaveURL(/\/learn\//);
+    await opened;
+    const lessonUrl = page.url();
+
+    const heading = page.locator(".prose-ascend h2[id]").nth(1);
+    const id = await heading.getAttribute("id");
+    const title = (await heading.textContent())?.trim() ?? "";
+    expect(id).toBeTruthy();
+    const saved = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().endsWith("/position"));
+    await heading.evaluate((el) => el.scrollIntoView());
+    const position = await (await saved).json();
+    expect(position.heading).toBe(id);
+
+    // Back on the lesson: where the reader stopped, with a link there.
+    await page.goto(lessonUrl);
+    const resume = page.getByTestId("resume");
+    await expect(resume).toContainText(`You stopped at ${title}.`);
+    await expect(resume.getByRole("link")).toHaveAttribute("href", `#${id}`);
+
+    // The plan's Read step continues at that section and opens the lesson there.
+    await page.goto("/dashboard");
+    const read = page.getByTestId("continue");
+    await expect(read).toHaveAttribute("href", new RegExp(`#${id}$`));
+    await expect(read).toContainText(`Continue at ${title}`);
+    await read.click();
+    await expect(page).toHaveURL(new RegExp(`#${id}$`));
+    await expect(page.locator(`[id="${id}"]`)).toBeInViewport();
+  });
+
   test("profile update and logout everywhere", async ({ page }) => {
     await register(page);
     await page.goto("/profile");

@@ -6,7 +6,7 @@ import { useFeatures } from "../lib/queries";
 // statement here is checked against the code: when the code changes (a new
 // third party, a new table, a retention period), change this page with it.
 // Retention periods are enforced by crates/core/src/services/retention.rs.
-export const PRIVACY_UPDATED = "12 December 2026";
+export const PRIVACY_UPDATED = "19 December 2026";
 
 export default function Privacy() {
   const features = useFeatures();
@@ -30,10 +30,11 @@ export default function Privacy() {
           is stored only as an Argon2id hash; we never see it.
         </li>
         <li>
-          <strong>Your learning:</strong> lessons you complete, the elective tracks you join (a language track, say) and when you joined
+          <strong>Your learning:</strong> lessons you complete, the furthest section you have reached in each lesson and when you last
+          moved on (so the lesson and today&apos;s plan can pick up where you stopped), the elective tracks you join (a language track, say) and when you joined
           each, quiz answers, code you submit for grading and the result (you can see your
           past attempts under each exercise and problem), activity days (for
-          your streak), minutes of active study, the number of review questions you answer each day and which of them were new to you (for your daily goal; a minute counts while a lesson,
+          your streak), minutes of active study, the number of review questions you answer each day and which of them were new to you, the number of lesson sections you reach each day (for your daily goal; a minute counts while a lesson,
           problem or review page is open and in use, and what you did in it is not recorded), the badges you earn and when, where you are in each audio episode and which you have finished, your daily review schedule (which quiz questions
           are due when, and the ones you mark as missed), comments you post, problems you report in lessons and problems (a report on a coding problem includes your latest attempt at it), conversations with
           the AI coach, and mock interview transcripts and grades. If you joined with an invite, which invite it was.
@@ -110,15 +111,15 @@ export default function Privacy() {
         <li>AI coach conversations: deleted a year after their last message.</li>
         <li>Mock interviews: deleted a year after they took place.</li>
         <li>
-          AI usage counters: 90 days. Activity days, and the minutes studied and review questions answered each day: 400 days (streaks look back
-          that far).
+          AI usage counters: 90 days. Activity days, and the minutes studied, review questions answered and lesson sections reached each day:
+          400 days (streaks look back that far).
         </li>
         <li>Daily review episodes and their marks: 30 days. The review schedule itself is kept with your progress.</li>
         <li>Admin audit log entries: one year.</li>
         <li>Problem reports: until a year after they are resolved or dismissed. If you delete your account, reports you sent stay, without your name.</li>
         <li>Sessions: signed out after 14 days unused, and after 30 days in any case. Recognised browsers: forgotten after a year unused.</li>
         <li>Email links: expire after one hour (password reset) or seven days (address confirmation), and are deleted when used or expired.</li>
-        <li>Everything else, such as your profile, progress, quiz answers and badges: until you delete your account.</li>
+        <li>Everything else, such as your profile, progress (including how far you have read in each lesson), quiz answers and badges: until you delete your account.</li>
       </ul>
 
       <h2>Your choices</h2>

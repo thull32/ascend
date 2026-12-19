@@ -53,7 +53,7 @@ export default function Profile() {
             </select>
           </label>
           <TimeZoneField value={timezone} onChange={setTimezone} />
-          <DailyGoalField value={dailyMinutes} onChange={setDailyMinutes} />
+          <DailyGoalField value={dailyMinutes} onChange={setDailyMinutes} weeklyHours={Number(hours)} />
           <ReminderField value={reminderHour} onChange={setReminderHour} emailVerified={user.email_verified} />
           {error ? <ErrorBox error={error} /> : null}
           {saved && <p className="text-sm text-success">Saved.</p>}
@@ -115,8 +115,9 @@ const GOALS = [5, 10, 15, 20, 30, 45, 60];
 
 /** Minutes of active study a day: time on a lesson, problem or review page
  *  while you are using it. */
-function DailyGoalField({ value, onChange }: { value: number; onChange: (m: number) => void }) {
+function DailyGoalField({ value, onChange, weeklyHours }: { value: number; onChange: (m: number) => void; weeklyHours: number }) {
   const options = GOALS.includes(value) ? GOALS : [...GOALS, value].sort((a, b) => a - b);
+  const goalHours = (value * 7) / 60;
   return (
     <label className="block text-sm">
       <span className="mb-1 block font-medium">Daily goal</span>
@@ -127,6 +128,11 @@ function DailyGoalField({ value, onChange }: { value: number; onChange: (m: numb
           </option>
         ))}
       </select>
+      {weeklyHours > 0 && goalHours < weeklyHours ? (
+        <span className="mt-1 block text-xs text-muted" data-testid="goal-pace">
+          {value} minutes a day is {Math.round(goalHours * 100) / 100} hours a week; your roadmap pace assumes {weeklyHours}.
+        </span>
+      ) : null}
       <span className="mt-1 block text-xs text-muted">Counts minutes you spend working in lessons, problems and the review. Your streak still counts any day with a finished step.</span>
     </label>
   );

@@ -7,10 +7,16 @@ use sea_orm::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::activity::LOCAL_TODAY;
+use super::reading::{self, READ_GAP_SECONDS};
 use crate::content::Curriculum;
 use crate::entities::prelude::*;
 use crate::entities::{lesson_progress, module_preferences, quiz_attempts, submissions};
 use crate::error::{AppError, AppResult};
+
+fn stmt<I: IntoIterator<Item = Value>>(sql: &str, values: I) -> Statement {
+    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,6 +84,24 @@ pub struct ProgressSummary {
     /// Most recently touched lesson, for "continue where you left off".
     pub last_lesson: Option<String>,
     pub per_track: Vec<TrackProgress>,
+    /// The furthest section heading reached in each lesson that has one
+    /// (lesson slug to heading id; see [`super::reading`]). A heading the
+    /// lesson no longer has is left out.
+    pub positions: HashMap<String, String>,
+}
+
+/// Where a learner is in a lesson after reporting a heading.
+#[derive(Debug, Serialize)]
+pub struct ReadingPosition {
+    /// The furthest section heading reached.
+    pub heading: Option<String>,
+    pub sections_reached: usize,
+    pub sections_total: usize,
+    /// The report moved the position forward.
+    pub advanced: bool,
+    /// The advance counted as a section read today (see
+    /// [`super::reading::READ_GAP_SECONDS`]).
+    pub counted: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,7 +142,8 @@ impl ProgressService {
             updated_at: Set(now),
         };
         // Upsert returning the row: one statement, one round trip, no
-        // read-modify-write race.
+        // read-modify-write race. The reading position (m0022) is not one
+        // of the columns written, so it survives.
         let row = LessonProgress::insert(model)
             .on_conflict(
                 sea_query::OnConflict::columns([lesson_progress::Column::UserId, lesson_progress::Column::LessonSlug])
@@ -134,6 +159,83 @@ impl ProgressService {
         // Only saved progress counts toward today's streak.
         super::activity::record(&self.db, user_id).await?;
         Ok(row)
+    }
+
+    /// Records that the learner scrolled past the section heading `heading`
+    /// of a lesson. The position only moves forward; a lesson with no
+    /// progress yet is started (in progress), and a finished one stays
+    /// finished. An advance at least [`READ_GAP_SECONDS`] after the
+    /// previous one (or after the lesson was first opened) counts as a
+    /// section read today and as activity for the streak.
+    pub async fn advance_position(
+        &self,
+        user_id: Uuid,
+        lesson_slug: &str,
+        heading: &str,
+    ) -> AppResult<ReadingPosition> {
+        let lesson = self.curriculum.lesson(lesson_slug).ok_or(AppError::NotFound("lesson"))?;
+        let lesson = lesson.as_ref();
+        let index = reading::section_index(lesson, heading)
+            .ok_or_else(|| AppError::validation("that is not a section heading of this lesson"))?;
+        let total = reading::sections(lesson).len();
+        let txn = self.db.begin().await?;
+        txn.execute_raw(stmt(
+            "INSERT INTO lesson_progress (user_id, lesson_slug, status, completed_at, created_at, updated_at) \
+             VALUES ($1, $2, 'in_progress', NULL, now(), now()) ON CONFLICT (user_id, lesson_slug) DO NOTHING",
+            [user_id.into(), lesson_slug.into()],
+        ))
+        .await?;
+        // Locked, so concurrent reports from one learner queue and each
+        // compares against what the one before it stored.
+        let row = txn
+            .query_one_raw(stmt(
+                "SELECT read_position, \
+                        now() - COALESCE(read_position_at, created_at) >= make_interval(secs => $3) AS counts \
+                 FROM lesson_progress WHERE user_id = $1 AND lesson_slug = $2 FOR UPDATE",
+                [user_id.into(), lesson_slug.into(), READ_GAP_SECONDS.into()],
+            ))
+            .await?
+            .ok_or(AppError::NotFound("lesson progress"))?;
+        let stored: Option<String> = row.try_get("", "read_position")?;
+        let stored_index = stored.as_deref().and_then(|id| reading::section_index(lesson, id));
+        if let Some(at) = stored_index.filter(|&at| at >= index) {
+            txn.commit().await?;
+            return Ok(ReadingPosition {
+                heading: stored,
+                sections_reached: at + 1,
+                sections_total: total,
+                advanced: false,
+                counted: false,
+            });
+        }
+        let counted: bool = row.try_get("", "counts")?;
+        txn.execute_raw(stmt(
+            "UPDATE lesson_progress SET read_position = $3, read_position_at = now(), updated_at = now() \
+             WHERE user_id = $1 AND lesson_slug = $2",
+            [user_id.into(), lesson_slug.into(), heading.into()],
+        ))
+        .await?;
+        if counted {
+            txn.execute_raw(stmt(
+                &format!(
+                    "INSERT INTO study_days (user_id, day, sections_read) \
+                     SELECT u.id, {LOCAL_TODAY}, 1 FROM users u WHERE u.id = $1 \
+                     ON CONFLICT (user_id, day) DO UPDATE SET \
+                       sections_read = LEAST(study_days.sections_read + 1, 10000)"
+                ),
+                [user_id.into()],
+            ))
+            .await?;
+            super::activity::record(&txn, user_id).await?;
+        }
+        txn.commit().await?;
+        Ok(ReadingPosition {
+            heading: Some(heading.to_string()),
+            sections_reached: index + 1,
+            sections_total: total,
+            advanced: true,
+            counted,
+        })
     }
 
     pub async fn set_module_preference(
@@ -187,6 +289,7 @@ impl ProgressService {
         let quizzes = QuizAttempts::find().filter(quiz_attempts::Column::UserId.eq(user_id)).all(&self.db).await?;
         let enrolled =
             super::electives::ElectiveService::new(self.db.clone(), self.curriculum.clone()).enrolled(user_id).await?;
+        let positions = self.positions(user_id).await?;
 
         let completed: Vec<String> =
             progress.iter().filter(|p| p.status == "completed").map(|p| p.lesson_slug.clone()).collect();
@@ -250,6 +353,27 @@ impl ProgressService {
                 .map(|p| (p.module_slug, ModulePreference::parse(&p.preference)))
                 .collect(),
             per_track,
+            positions,
         })
+    }
+
+    /// Every lesson's reading position whose heading the lesson still has.
+    async fn positions(&self, user_id: Uuid) -> AppResult<HashMap<String, String>> {
+        let rows = self
+            .db
+            .query_all_raw(stmt(
+                "SELECT lesson_slug, read_position FROM lesson_progress \
+                 WHERE user_id = $1 AND read_position IS NOT NULL",
+                [user_id.into()],
+            ))
+            .await?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let (slug, id): (String, String) = (r.try_get("", "lesson_slug")?, r.try_get("", "read_position")?);
+            if self.curriculum.lesson(&slug).is_some_and(|l| reading::section_index(&l, &id).is_some()) {
+                out.insert(slug, id);
+            }
+        }
+        Ok(out)
     }
 }

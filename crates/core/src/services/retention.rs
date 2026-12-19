@@ -8,7 +8,7 @@
 //! | Mock interviews | 365 days after they started |
 //! | AI usage counters | 90 days |
 //! | Activity days | 400 days (streaks look back that far) |
-//! | Study days (minutes and review counts) | 400 days, with activity days |
+//! | Study days (minutes, review counts and sections reached) | 400 days, with activity days |
 //! | Daily review episodes | 30 days (`ReviewService::expire`, run from the same hourly loop) |
 //! | Recognised browsers | 365 days after last use |
 //! | Admin audit log | 365 days |

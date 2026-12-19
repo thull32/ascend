@@ -2399,6 +2399,8 @@ async fn enrolled_electives_count_toward_lesson_totals_and_the_daily_plan() {
         json!([{
             "track_slug": "lang", "track_title": "A Language",
             "slug": "lang/syntax/loops", "title": "Loops", "module_title": "Syntax", "minutes": 20,
+            "continue_at": null, "sections_reached": 0, "sections_total": 1, "minutes_left": 20,
+            "next_section_minutes": 1, "done": true,
         }])
     );
     assert_eq!(d.body["lesson"]["slug"], "basics/intro/hello", "the core lesson is unchanged");
@@ -2936,4 +2938,214 @@ async fn function_exercise_replies_are_unchanged() {
         assert_eq!(keys, ["index", "passed", "error", "ms"]);
     }
     assert_eq!(r.body["results"][0], json!({"i": 0, "p": true, "e": null}));
+}
+
+/// `PUT /api/progress/lessons/.../position` with `heading`.
+async fn reach(app: &TestApp, cookie: &str, lesson: &str, heading: &str) -> Res {
+    let path = format!("/api/progress/lessons/{lesson}/position");
+    app.call("PUT", &path, Some(json!({ "heading": heading })), Some(cookie), true).await
+}
+
+/// The reading position: only level-2 headings of the lesson, only forward,
+/// and only an advance 20 seconds after the one before counts as reading.
+#[tokio::test]
+async fn the_reading_position_moves_forward_and_counts_paced_reading() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let hello = "basics/intro/hello";
+    let sections_read = "SELECT coalesce(sum(sections_read), 0)::bigint AS n FROM study_days WHERE user_id = $1";
+    let active_days = "SELECT count(*)::bigint AS n FROM activity_days WHERE user_id = $1";
+
+    let path = format!("/api/progress/lessons/{hello}/position");
+    let no_csrf = app.call("PUT", &path, Some(json!({"heading": "section-one"})), Some(&cookie), false).await;
+    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN);
+    assert_eq!(reach(&app, &cookie, hello, "no-such-heading").await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let detail = reach(&app, &cookie, hello, "a-detail").await;
+    assert_eq!(
+        detail.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a level-3 heading is not a section: {:?}",
+        detail.body
+    );
+    assert_eq!(reach(&app, &cookie, "basics/intro/nope", "section-one").await.status, StatusCode::NOT_FOUND);
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!((&progress.body["positions"], &progress.body["in_progress_slugs"]), (&json!({}), &json!([])));
+
+    // The first report starts the lesson. It comes as the lesson is opened,
+    // so it is not reading yet.
+    let first = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    assert_eq!(
+        first.body,
+        json!({"heading": "section-one", "sections_reached": 1, "sections_total": 2, "advanced": true, "counted": false})
+    );
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["in_progress_slugs"], json!([hello]));
+    assert_eq!(progress.body["positions"], json!({ hello: "section-one" }));
+    assert_eq!((count(&app, sections_read, id).await, count(&app, active_days, id).await), (0, 0));
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    let lesson = &plan.body["lesson"];
+    assert_eq!(lesson["continue_at"], json!({"id": "section-one", "title": "Section one"}));
+    assert_eq!((&lesson["sections_reached"], &lesson["sections_total"]), (&json!(1), &json!(2)));
+    assert_eq!(lesson["done"], false, "no section counted as read yet");
+    let (left, next) = (lesson["minutes_left"].as_u64().unwrap(), lesson["next_section_minutes"].as_u64().unwrap());
+    assert!((1..=10).contains(&left) && (1..=left).contains(&next), "{lesson:?}");
+
+    // The same heading again moves nothing.
+    let again = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!((&again.body["advanced"], &again.body["counted"]), (&json!(false), &json!(false)));
+
+    // Twenty seconds on, the next section counts: for today and the streak.
+    exec(&app, "UPDATE lesson_progress SET read_position_at = now() - interval '21 seconds' WHERE user_id = $1", id)
+        .await;
+    let read = reach(&app, &cookie, hello, "check-yourself").await;
+    assert_eq!(
+        read.body,
+        json!({"heading": "check-yourself", "sections_reached": 2, "sections_total": 2, "advanced": true, "counted": true})
+    );
+    assert_eq!((count(&app, sections_read, id).await, count(&app, active_days, id).await), (1, 1));
+
+    // Backwards is ignored, however long it has been.
+    exec(&app, "UPDATE lesson_progress SET read_position_at = now() - interval '1 hour' WHERE user_id = $1", id).await;
+    let back = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!(back.status, StatusCode::OK);
+    assert_eq!((&back.body["heading"], &back.body["advanced"]), (&json!("check-yourself"), &json!(false)));
+    assert_eq!(count(&app, sections_read, id).await, 1);
+
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    let lesson = &plan.body["lesson"];
+    assert_eq!(lesson["continue_at"], json!({"id": "check-yourself", "title": "Check yourself"}));
+    assert_eq!(lesson["sections_reached"], 2);
+    assert_eq!(lesson["minutes_left"], lesson["next_section_minutes"], "the last section is the rest of the lesson");
+    assert_eq!(lesson["done"], true, "a section read today");
+    assert!(lesson["minutes_left"].as_u64().unwrap() < left, "{lesson:?}");
+
+    // Quick advances move the position without counting.
+    exec(&app, "UPDATE lesson_progress SET read_position = NULL, read_position_at = now() WHERE user_id = $1", id)
+        .await;
+    let quick = reach(&app, &cookie, hello, "check-yourself").await;
+    assert_eq!((&quick.body["advanced"], &quick.body["counted"]), (&json!(true), &json!(false)));
+    assert_eq!(count(&app, sections_read, id).await, 1);
+
+    // A heading the lesson no longer has reads as no position.
+    exec(&app, "UPDATE lesson_progress SET read_position = 'a-removed-heading' WHERE user_id = $1", id).await;
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["positions"], json!({}));
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(
+        (&plan.body["lesson"]["continue_at"], &plan.body["lesson"]["sections_reached"]),
+        (&Value::Null, &json!(0))
+    );
+    let fresh = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!((&fresh.body["heading"], &fresh.body["advanced"]), (&json!("section-one"), &json!(true)));
+}
+
+/// The first advance counts once the lesson has been open 20 seconds; a
+/// finished lesson stays finished; the lesson status and the position are
+/// kept apart; finishing a lesson ticks its path's reading step.
+#[tokio::test]
+async fn reading_positions_and_finished_lessons() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let hello = "basics/intro/hello";
+    let status = |s: &'static str| {
+        let path = format!("/api/progress/lessons/{hello}");
+        let (app, cookie) = (&app, &cookie);
+        async move { app.call("PUT", &path, Some(json!({ "status": s })), Some(cookie), true).await }
+    };
+
+    // Opened 30 seconds ago: the first section counts.
+    assert_eq!(status("in_progress").await.status, StatusCode::OK);
+    exec(&app, "UPDATE lesson_progress SET created_at = now() - interval '30 seconds' WHERE user_id = $1", id).await;
+    let first = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!((&first.body["advanced"], &first.body["counted"]), (&json!(true), &json!(true)));
+
+    // Finishing keeps the position; the position never un-finishes it.
+    assert_eq!(status("completed").await.status, StatusCode::OK);
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["positions"], json!({ hello: "section-one" }));
+    exec(&app, "UPDATE lesson_progress SET read_position_at = now() - interval '1 minute' WHERE user_id = $1", id)
+        .await;
+    let later = reach(&app, &cookie, hello, "check-yourself").await;
+    assert_eq!((&later.body["advanced"], &later.body["counted"]), (&json!(true), &json!(true)));
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["completed_slugs"], json!([hello]));
+    assert_eq!(progress.body["in_progress_slugs"], json!([]));
+    assert_eq!(progress.body["positions"], json!({ hello: "check-yourself" }));
+    assert_eq!(status("in_progress").await.status, StatusCode::OK);
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["positions"], json!({ hello: "check-yourself" }), "the status upsert keeps it");
+
+    // A finished elective lesson ticks that elective's step, not the core one.
+    let (cookie, _) = app.register().await;
+    let enrol = app.call("PUT", "/api/electives/lang", Some(json!({"enrolled": true})), Some(&cookie), true).await;
+    assert_eq!(enrol.status, StatusCode::OK);
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!((&plan.body["lesson"]["done"], &plan.body["electives"][0]["done"]), (&json!(false), &json!(false)));
+    let done = app
+        .call(
+            "PUT",
+            "/api/progress/lessons/lang/syntax/variables",
+            Some(json!({"status": "completed"})),
+            Some(&cookie),
+            true,
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::OK);
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(plan.body["electives"][0]["slug"], "lang/syntax/loops");
+    assert_eq!((&plan.body["lesson"]["done"], &plan.body["electives"][0]["done"]), (&json!(false), &json!(true)));
+}
+
+/// The pace: the planned weekly hours, and the study minutes of the last 28
+/// days as hours a week (over fewer days for a learner who began since).
+#[tokio::test]
+async fn the_pace_compares_planned_and_actual_hours() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let remaining =
+        app.call("GET", "/api/roadmap", None, Some(&cookie), false).await.body["remaining_hours"].as_f64().unwrap();
+    assert!(remaining > 0.0);
+    let pace = || async { app.call("GET", "/api/daily", None, Some(&cookie), false).await.body["pace"].clone() };
+    let tenth = |x: f64| (x * 10.0).round() / 10.0;
+    let close = |a: &Value, b: f64| (a.as_f64().unwrap() - b).abs() < 0.051;
+
+    let p = pace().await;
+    assert_eq!(p["planned_hours_per_week"], 8.0);
+    assert_eq!((&p["actual_hours_per_week"], &p["weeks_at_actual"]), (&Value::Null, &Value::Null));
+    assert!(close(&p["remaining_hours"], remaining) && close(&p["weeks_at_planned"], tenth(remaining / 8.0)), "{p:?}");
+
+    // 504 minutes in the last four weeks, and an older day outside them.
+    exec(
+        &app,
+        "INSERT INTO study_days (user_id, day, minutes) VALUES \
+           ($1, (now() AT TIME ZONE 'UTC')::date - 40, 90), \
+           ($1, (now() AT TIME ZONE 'UTC')::date - 27, 204), \
+           ($1, (now() AT TIME ZONE 'UTC')::date - 1, 300)",
+        id,
+    )
+    .await;
+    let p = pace().await;
+    assert_eq!(p["measured_days"], 28);
+    assert!(close(&p["actual_hours_per_week"], 2.1), "{p:?}");
+    assert!(close(&p["weeks_at_actual"], tenth(remaining / 2.1)), "{p:?}");
+
+    // A learner who began 14 days ago is measured over two weeks.
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    exec(
+        &app,
+        "INSERT INTO study_days (user_id, day, minutes) VALUES ($1, (now() AT TIME ZONE 'UTC')::date - 13, 240)",
+        id,
+    )
+    .await;
+    let set = app.call("PATCH", "/api/auth/me", Some(json!({"weekly_hours": 4})), Some(&cookie), true).await;
+    assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
+    let p = app.call("GET", "/api/daily", None, Some(&cookie), false).await.body["pace"].clone();
+    assert_eq!((&p["measured_days"], &p["planned_hours_per_week"]), (&json!(14), &json!(4.0)));
+    assert!(close(&p["actual_hours_per_week"], 2.0), "{p:?}");
+    assert!(close(&p["weeks_at_planned"], tenth(remaining / 4.0)), "{p:?}");
 }
