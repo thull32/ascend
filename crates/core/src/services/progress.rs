@@ -142,8 +142,7 @@ impl ProgressService {
             updated_at: Set(now),
         };
         // Upsert returning the row: one statement, one round trip, no
-        // read-modify-write race. The reading position (m0022) is not one
-        // of the columns written, so it survives.
+        // read-modify-write race.
         let row = LessonProgress::insert(model)
             .on_conflict(
                 sea_query::OnConflict::columns([lesson_progress::Column::UserId, lesson_progress::Column::LessonSlug])
@@ -167,6 +166,10 @@ impl ProgressService {
     /// finished. An advance at least [`READ_GAP_SECONDS`] after the
     /// previous one (or after the lesson was first opened) counts as a
     /// section read today and as activity for the streak.
+    ///
+    /// The position columns (m0022) are not in the `lesson_progress`
+    /// entity, so [`Self::set_lesson_status`]'s upsert never writes them
+    /// and a status change keeps the position.
     pub async fn advance_position(
         &self,
         user_id: Uuid,
