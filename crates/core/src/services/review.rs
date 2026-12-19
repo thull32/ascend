@@ -282,10 +282,12 @@ impl ReviewService {
 
     /// The learner's own mark for one question of a review. A miss sends it
     /// back to box 1, due the next day; "got it" restores the box the
-    /// review moved it to.
+    /// review moved it to. Marking a question missed counts a miss once,
+    /// however often the mark is set.
     pub async fn grade(&self, user_id: Uuid, day: NaiveDate, question: &str, got: bool) -> AppResult<DailyReview> {
         let mut review = self.get(user_id, day).await?;
         let item = review.items.iter_mut().find(|i| i.question == question).ok_or(AppError::NotFound("question"))?;
+        let newly_missed = !got && item.got != Some(false);
         item.got = Some(got);
         let (box_, due) = if got { (item.box_, day + gap(item.box_)) } else { (1, day + gap(1)) };
         let txn = self.db.begin().await?;
@@ -296,6 +298,9 @@ impl ReviewService {
         ))
         .await?;
         schedule(&txn, user_id, question, box_, due).await?;
+        if newly_missed {
+            lapse(&txn, user_id, question).await?;
+        }
         txn.commit().await?;
         Ok(review)
     }
@@ -351,6 +356,18 @@ pub(crate) async fn schedule<C: ConnectionTrait>(
     Ok(())
 }
 
+/// Counts a miss of a scheduled question (`review_items.lapses`, which the
+/// weak spots read; see `practice::weak`). Never decreases.
+pub(crate) async fn lapse<C: ConnectionTrait>(db: &C, user_id: Uuid, question: &str) -> AppResult<()> {
+    db.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "UPDATE review_items SET lapses = LEAST(lapses + 1, 32767) WHERE user_id = $1 AND question = $2",
+        [user_id.into(), question.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
 /// The lessons a learner studied, heard or was quizzed on most recently,
 /// newest first: where new review questions come from.
 pub(crate) async fn studied_lessons<C: ConnectionTrait>(db: &C, user_id: Uuid) -> AppResult<Vec<String>> {
@@ -385,6 +402,7 @@ pub async fn record_quiz<C: ConnectionTrait>(db: &C, user_id: Uuid, lesson: &str
             .await?;
         } else {
             schedule(db, user_id, &question, 1, today + gap(1)).await?;
+            lapse(db, user_id, &question).await?;
         }
     }
     Ok(())

@@ -11,7 +11,10 @@
 //!   next lesson of each elective track the learner is enrolled in. A
 //!   lesson step continues at the furthest section reached and estimates
 //!   the minutes left ([`super::reading`]); it is done for the day once a
-//!   new section counted as read, or a lesson was finished.
+//!   new section counted as read, or a lesson was finished. From
+//!   [`super::practice`]: a solved problem due to be solved again, an
+//!   exercise from each enrolled elective, and the lessons whose questions
+//!   are missed most.
 //! * **Pace.** The roadmap's remaining hours at the weekly hours the
 //!   learner planned and at the minutes they actually studied lately.
 //! * **Streak.** Unchanged: a day with any completed step
@@ -30,6 +33,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::activity::{self, LOCAL_TODAY, Streak};
+use super::practice::{self, CodeAgainPlan, ElectiveCodePlan, WeakLesson};
 use super::progress::ProgressSummary;
 use super::reading::{self, Estimate};
 use super::review::{self, GAP_DAYS, MAX_NEW, NEW_PER_LESSON, TARGET};
@@ -58,6 +62,12 @@ pub struct Daily {
     pub streak: Streak,
     pub review: ReviewPlan,
     pub code: Option<CodePlan>,
+    /// A solved problem due to be solved again, one a day ([`practice`]).
+    pub code_again: Option<CodeAgainPlan>,
+    /// An exercise from each enrolled elective track that has one to offer.
+    pub elective_code: Vec<ElectiveCodePlan>,
+    /// Lessons whose review questions the learner keeps missing.
+    pub weak: Vec<WeakLesson>,
     /// The core roadmap's next lesson.
     pub lesson: Option<LessonPlan>,
     /// The next lesson of each elective track the learner is enrolled in
@@ -89,8 +99,6 @@ pub struct CodePlan {
     /// The learner submitted an attempt at it today.
     pub attempted: bool,
     pub passed: bool,
-    /// Every problem is solved; this one is offered again.
-    pub again: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -401,6 +409,11 @@ impl DailyService {
             .await?;
 
         let remaining = self.pick(user_id, day, today.reviewed as usize, &today.introduced).await?.len();
+        let code_again = practice::code_again(&self.db, &self.curriculum, user_id, day).await?;
+        let code = self.code(user_id, day, progress, code_again.as_ref().map(|c| c.slug.as_str())).await?;
+        let elective_code =
+            practice::elective_code(&self.db, &self.curriculum, user_id, day, progress, &electives).await?;
+        let weak = practice::weak(&self.db, &self.curriculum, user_id).await?;
         let read = self.reading_today(user_id, day).await?;
         let lesson = next_lesson.map(|n| self.lesson_plan(n, &read, None));
         let electives = electives
@@ -419,7 +432,10 @@ impl DailyService {
             goal_met,
             streak,
             review: ReviewPlan { done: today.reviewed as usize, remaining },
-            code: self.code(user_id, day, progress).await?,
+            code,
+            code_again,
+            elective_code,
+            weak,
             lesson,
             electives,
             calendar,
@@ -553,18 +569,28 @@ impl DailyService {
             .collect())
     }
 
-    /// The coding step: what the learner last submitted today, or else a
-    /// problem to try. Unsolved problems whose lesson is finished come
-    /// first, so practice follows what was learned.
-    async fn code(&self, user_id: Uuid, day: NaiveDate, progress: &ProgressSummary) -> AppResult<Option<CodePlan>> {
+    /// The coding step: what the learner last submitted today, or else an
+    /// unsolved problem to try. Unsolved problems whose lesson is finished
+    /// come first, so practice follows what was learned. Once every problem
+    /// is solved there is none: solved ones come back through
+    /// [`practice::code_again`], and today's problem there (`again`) is left
+    /// to that step rather than shown twice.
+    async fn code(
+        &self,
+        user_id: Uuid,
+        day: NaiveDate,
+        progress: &ProgressSummary,
+        again: Option<&str>,
+    ) -> AppResult<Option<CodePlan>> {
         let row = self
             .db
             .query_one_raw(stmt(
                 "SELECT s.target_kind, s.target_slug, bool_or(s.passed) AS passed \
                  FROM submissions s JOIN users u ON u.id = s.user_id \
                  WHERE s.user_id = $1 AND (s.created_at AT TIME ZONE COALESCE(u.timezone, 'UTC'))::date = $2 \
+                   AND NOT (s.target_kind = 'problem' AND s.target_slug = $3) \
                  GROUP BY s.target_kind, s.target_slug ORDER BY max(s.created_at) DESC LIMIT 1",
-                [user_id.into(), day.into()],
+                [user_id.into(), day.into(), again.unwrap_or_default().into()],
             ))
             .await?;
         if let Some(r) = row {
@@ -581,13 +607,7 @@ impl DailyService {
         let pick = unsolved()
             .find(|p| p.lesson.as_deref().is_some_and(|l| finished.contains(l)))
             .or_else(|| unsolved().next());
-        let (problem, again) = match pick {
-            Some(p) => (p, false),
-            None if problems.is_empty() => return Ok(None),
-            // Everything is solved: a different one each day, to do again.
-            None => (&problems[day.to_epoch_days().unsigned_abs() as usize % problems.len()], true),
-        };
-        Ok(Some(CodePlan {
+        Ok(pick.map(|problem| CodePlan {
             kind: "problem",
             slug: problem.slug.clone(),
             title: problem.title.clone(),
@@ -595,7 +615,6 @@ impl DailyService {
             path: format!("/practice/{}", problem.slug),
             attempted: false,
             passed: false,
-            again,
         }))
     }
 
@@ -612,7 +631,6 @@ impl DailyService {
                 path: format!("/practice/{}", p.slug),
                 attempted: true,
                 passed,
-                again: false,
             });
         }
         let (lesson_slug, id) = slug.split_once('#')?;
@@ -623,10 +641,9 @@ impl DailyService {
             slug: slug.to_string(),
             title: exercise.title.clone(),
             difficulty: None,
-            path: format!("/learn/{lesson_slug}"),
+            path: format!("/learn/{lesson_slug}#{}", practice::exercise_anchor(id)),
             attempted: true,
             passed,
-            again: false,
         })
     }
 
@@ -769,6 +786,9 @@ impl DailyService {
         let box_ = if correct { Ord::min(current + 1, GAP_DAYS.len() as i16) } else { 1 };
         let due = day + review::gap(box_);
         review::schedule(&txn, user_id, question, box_, due).await?;
+        if !correct {
+            review::lapse(&txn, user_id, question).await?;
+        }
         activity::record(&txn, user_id).await?;
         txn.commit().await?;
         Ok(ReviewAnswer { correct, answer: q.answer, explanation: q.explanation.clone(), due })

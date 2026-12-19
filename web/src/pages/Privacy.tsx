@@ -36,7 +36,8 @@ export default function Privacy() {
           past attempts under each exercise and problem), activity days (for
           your streak), minutes of active study, the number of review questions you answer each day and which of them were new to you, the number of lesson sections you reach each day (for your daily goal; a minute counts while a lesson,
           problem, review, mock interview or coach page is open and in use, or while an audio episode plays on the listening page, and what you did in it is not recorded), the badges you earn and when, where you are in each audio episode and which you have finished, your daily review schedule (which quiz questions
-          are due when, and the ones you mark as missed), comments you post, problems you report in lessons and problems (a report on a coding problem includes your latest attempt at it), conversations with
+          are due when, the ones you mark as missed, and how many times you have missed each), when each problem you solved is due to be
+          solved again, comments you post, problems you report in lessons and problems (a report on a coding problem includes your latest attempt at it), conversations with
           the AI coach, and mock interview transcripts and grades. If you joined with an invite, which invite it was.
         </li>
         <li>
@@ -138,7 +139,10 @@ export default function Privacy() {
           AI usage counters: 90 days. Activity days, and the minutes studied, review questions answered and lesson sections reached each day:
           400 days (streaks look back that far).
         </li>
-        <li>Daily review episodes and their marks: 30 days. The review schedule itself is kept with your progress.</li>
+        <li>
+          Daily review episodes and their marks: 30 days. The review schedule itself, with how often you missed each question, and the schedule of
+          problems to solve again are kept with your progress.
+        </li>
         <li>Admin audit log entries: one year.</li>
         <li>Problem reports: until a year after they are resolved or dismissed. If you delete your account, reports you sent stay, without your name.</li>
         <li>Sessions: signed out after 14 days unused, and after 30 days in any case. Recognised browsers: forgotten after a year unused.</li>

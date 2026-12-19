@@ -3,7 +3,7 @@
 // feedback, then the server re-runs them and records its verdict. Rust and Go
 // run only on the server (compile, run each test, check warnings and rules).
 // Persists a submission when signed in, and can hand the code to the coach.
-import { CheckCircle2, ChevronDown, History, Lightbulb, Loader2, Lock, Play, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, History, Lightbulb, Loader2, Lock, Play, Repeat, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
@@ -12,7 +12,8 @@ import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { isServerLanguage, LANG_LABEL, LINTERS, PROGRAM_FILES } from "../lib/languages";
 import { useFeatures, useInvalidateProgress } from "../lib/queries";
-import type { Diagnostic, ExerciseSpec, ForbidRule, GradedSubmission, Submission, TestCase } from "../lib/types";
+import { formatDay } from "../lib/days";
+import type { Diagnostic, ExerciseSpec, ForbidRule, GradedSubmission, PracticeSchedule, Submission, TestCase } from "../lib/types";
 import { cn, plural, timeAgo } from "../lib/utils";
 import { onRunnerStatus, runTests, warmRunner } from "../runner";
 import type { RunResponse, TestResult } from "../runner/protocol";
@@ -28,6 +29,10 @@ interface Props {
   lessonSlug?: string;
 }
 
+/** The element id of an exercise on its lesson page; the daily plan links to
+ *  `/learn/<lesson>#exercise-<id>` (`exercise_anchor` in services/practice.rs). */
+export const exerciseAnchor = (id: string) => `exercise-${id}`;
+
 export default function ExerciseBlock({ source, lessonSlug }: Props) {
   const spec = useMemo<ExerciseSpec | null>(() => {
     try {
@@ -36,11 +41,22 @@ export default function ExerciseBlock({ source, lessonSlug }: Props) {
       return null;
     }
   }, [source]);
+  const anchor = exerciseAnchor(spec?.id ?? "");
+  // Opened at this exercise: scroll to it once it is on the page. The lesson
+  // page's useScrollToHash looks for the target once, when the lesson has
+  // loaded, and this block loads lazily, so on a first visit it is not there
+  // yet. Both aim at the same element, a frame apart, so they never pull
+  // different ways.
+  useEffect(() => {
+    if (!spec || window.location.hash !== `#${anchor}`) return;
+    const frame = requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({ block: "start" }));
+    return () => cancelAnimationFrame(frame);
+  }, [anchor]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!spec) return <ErrorBox error="Malformed exercise block" />;
   // The prompt is typeset as lesson prose at the small size; the title and
   // the runner opt out of the lesson's prose styles.
   return (
-    <section className="my-8" data-testid="exercise">
+    <section className="my-8 scroll-mt-20" id={anchor} data-testid="exercise">
       <h3 className="not-prose mb-1 text-lg font-semibold">
         Exercise: <MarkdownText inline source={spec.title} />
       </h3>
@@ -92,12 +108,43 @@ export interface CodeRunnerProps {
   lints?: string[];
   /** Program exercises: what the learner's file must not do. */
   forbid?: ForbidRule[];
+  /** Solving a solved problem again: start from the starter code, keep this
+   *  attempt's draft apart (for this tab only), and leave the saved draft
+   *  and earlier attempts as they are. */
+  again?: boolean;
 }
 
 const NO_MARKERS: EditorMarker[] = [];
 
 function storageKey(slug: string, lang: string) {
   return `ascend:code:${slug}:${lang}`;
+}
+
+/** Where the editor's draft is kept: the browser's storage, or, when
+ *  solving again, this tab's storage under its own key. */
+function readDraft(slug: string, lang: string, again: boolean): string | null {
+  try {
+    return again ? sessionStorage.getItem(`${storageKey(slug, lang)}:again`) : localStorage.getItem(storageKey(slug, lang));
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(slug: string, lang: string, again: boolean, code: string) {
+  try {
+    if (again) sessionStorage.setItem(`${storageKey(slug, lang)}:again`, code);
+    else localStorage.setItem(storageKey(slug, lang), code);
+  } catch {
+    /* ignore */
+  }
+}
+
+function clearAgainDraft(slug: string, lang: string) {
+  try {
+    sessionStorage.removeItem(`${storageKey(slug, lang)}:again`);
+  } catch {
+    /* ignore */
+  }
 }
 
 const declinedKey = (slug: string) => `ascend:code:${slug}:no-restore`;
@@ -119,7 +166,8 @@ export function CodeRunner(props: CodeRunnerProps) {
   const langs = props.languages.filter((l) => l in props.starter) as EditorLanguage[];
   const preferred = (user?.preferred_language ?? "python") as EditorLanguage;
   const [language, setLanguage] = useState<EditorLanguage>(langs.includes(preferred) ? preferred : (langs[0] ?? "python"));
-  const [code, setCode] = useState<string>(() => load(props.targetSlug, language, props.starter));
+  const again = !!props.again;
+  const [code, setCode] = useState<string>(() => load(props.targetSlug, language, props.starter, again));
   const [result, setResult] = useState<RunResponse | null>(null);
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -161,12 +209,12 @@ export function CodeRunner(props: CodeRunnerProps) {
   }, [language]);
 
   useEffect(() => {
-    setCode(load(props.targetSlug, language, props.starter));
+    setCode(load(props.targetSlug, language, props.starter, again));
     setResult(null);
     clearServerRun();
     setTab("source");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [language, props.targetSlug]);
+  }, [language, props.targetSlug, again]);
 
   // Clicking a diagnostic: show its file and put the cursor on its position.
   useEffect(() => {
@@ -195,11 +243,7 @@ export function CodeRunner(props: CodeRunnerProps) {
   }
 
   useEffect(() => {
-    try {
-      localStorage.setItem(storageKey(props.targetSlug, language), code);
-    } catch {
-      /* ignore */
-    }
+    writeDraft(props.targetSlug, language, again, code);
     props.onCodeChange?.(code, language);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code, language]);
@@ -257,7 +301,9 @@ export function CodeRunner(props: CodeRunnerProps) {
             compiled: language === "typescript" ? res.compiled : undefined,
           });
           if (id !== runId.current) return;
-          setSaved(serverVerdict(graded, passedCount === props.tests.length));
+          setSaved(serverVerdict(graded, passedCount === props.tests.length, again));
+          // Solved again: the next time it is due here, start from scratch.
+          if (again && graded.passed) clearAgainDraft(props.targetSlug, language);
           invalidate();
           void qc.invalidateQueries({ queryKey: ["submissions"] });
         } catch (e) {
@@ -303,11 +349,7 @@ export function CodeRunner(props: CodeRunnerProps) {
       setCode(s.code);
       return;
     }
-    try {
-      localStorage.setItem(storageKey(props.targetSlug, lang), s.code);
-    } catch {
-      /* ignore */
-    }
+    writeDraft(props.targetSlug, lang, again, s.code);
     setLanguage(lang);
   };
 
@@ -320,8 +362,9 @@ export function CodeRunner(props: CodeRunnerProps) {
 
   // On arrival with nothing written here yet (a new device or browser), pick
   // up where the learner left off: their latest attempt, once per target.
+  // Not when solving again: that starts from the starter code on purpose.
   useEffect(() => {
-    if (!attempts.data || restoredFor.current === props.targetSlug) return;
+    if (again || !attempts.data || restoredFor.current === props.targetSlug) return;
     restoredFor.current = props.targetSlug;
     const last = attempts.data[0];
     const untouched = code.trim() === (props.starter[language] ?? "").trim() && !declined(props.targetSlug);
@@ -369,7 +412,13 @@ export function CodeRunner(props: CodeRunnerProps) {
           <Play className="h-4 w-4" /> {running ? "Running…" : "Run tests"}
         </Button>
       </div>
-      {restored && (
+      {again && (
+        <p className="flex items-center gap-2 border-b border-line bg-elev-2/50 px-3 py-1.5 text-xs text-muted" data-testid="again-note">
+          <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          Solving again from scratch. Your earlier attempts are under Past attempts.
+        </p>
+      )}
+      {restored && !again && (
         <div className="flex flex-wrap items-center gap-2 border-b border-line bg-elev-2/50 px-3 py-1.5 text-xs text-muted" data-testid="restored-attempt">
           <History className="h-3.5 w-3.5" />
           <span>
@@ -571,10 +620,10 @@ interface Verdict {
 
 /** What to say about the server's result, especially when it disagrees
  *  with the browser's (a time limit hit only there, say). */
-function serverVerdict(graded: GradedSubmission, passedLocally: boolean): Verdict {
+function serverVerdict(graded: GradedSubmission, passedLocally: boolean, again = false): Verdict {
   const total = graded.total_count;
   const lastLine = (text: string) => text.trim().split("\n").pop() ?? text;
-  if (graded.passed) return { text: `Solved: the server's check passed all ${total} tests. Saved to your progress.`, tone: "ok" };
+  if (graded.passed) return { text: solvedVerdict(total, graded.schedule, again), tone: "ok" };
   if (graded.compile_error) return { text: `Saved, but the server could not load this code: ${lastLine(graded.compile_error)}`, tone: "warn" };
   const failed = graded.tests.find((t) => !t.passed);
   const detail = failed ? ` Test ${failed.index + 1} failed there${failed.error ? `: ${lastLine(failed.error)}` : " with a different answer"}.` : "";
@@ -583,14 +632,25 @@ function serverVerdict(graded: GradedSubmission, passedLocally: boolean): Verdic
     : { text: `Attempt saved (server check: ${graded.passed_count} / ${total} passed).`, tone: "muted" };
 }
 
-function load(slug: string, lang: string, starter: Record<string, string>): string {
-  try {
-    const v = localStorage.getItem(storageKey(slug, lang));
-    if (v) return v;
-  } catch {
-    /* ignore */
+/** A pass, with when a problem comes back to be solved again: after a first
+ *  solve, after a solve once it was due, and (when solving again) after one
+ *  before it was due. */
+function solvedVerdict(total: number, schedule: PracticeSchedule | undefined, again: boolean): string {
+  const passed = `the server's check passed all ${total} tests`;
+  const on = schedule ? formatDay(schedule.due) : "";
+  switch (schedule?.change) {
+    case "advanced":
+      return `Solved again: ${passed}. It comes back on ${on}.`;
+    case "scheduled":
+      return `Solved: ${passed}. Saved to your progress. It comes back on ${on} to solve again.`;
+    case "unchanged":
+      if (again) return `Solved: ${passed}. It was not due yet, so it still comes back on ${on}.`;
   }
-  return starter[lang] ?? "";
+  return `Solved: ${passed}. Saved to your progress.`;
+}
+
+function load(slug: string, lang: string, starter: Record<string, string>, again: boolean): string {
+  return readDraft(slug, lang, again) || (starter[lang] ?? "");
 }
 
 function TestRow({ r, reveal }: { r: TestResult; reveal: boolean }) {

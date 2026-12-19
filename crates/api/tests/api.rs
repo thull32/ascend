@@ -2679,6 +2679,334 @@ async fn the_daily_goal_and_reminder_hour_are_validated() {
     assert_eq!(patch(json!({"reminder_hour": null})).await.body["reminder_hour"], Value::Null);
 }
 
+/// The learner's practice schedule for add-two: (box, due, solved_again_on).
+async fn practice_row(app: &TestApp, id: uuid::Uuid) -> (i16, String, Option<String>) {
+    let r = app
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT box, due::text AS due, solved_again_on::text AS again FROM practice_reviews \
+             WHERE user_id = $1 AND problem_slug = 'add-two'",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .expect("scheduled");
+    (r.try_get("", "box").unwrap(), r.try_get("", "due").unwrap(), r.try_get("", "again").unwrap())
+}
+
+#[tokio::test]
+async fn solved_problems_come_back_and_one_is_offered_a_day() {
+    let Some(app) = test_app().await else { return };
+    if grader().is_none() {
+        return;
+    }
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let (right, wrong) = ("def add_two(a, b):\n    return a + b\n", "def add_two(a, b):\n    return a - b\n");
+    let submit = |code: &'static str| {
+        let body = json!({"target_kind": "problem", "target_slug": "add-two", "language": "python", "code": code});
+        app.call("POST", "/api/submissions", Some(body), Some(&cookie), true)
+    };
+    let daily = || app.call("GET", "/api/daily", None, Some(&cookie), false);
+    let today: chrono::NaiveDate = daily().await.body["day"].as_str().unwrap().parse().unwrap();
+    let day = |n: u64| (today + chrono::Days::new(n)).to_string();
+
+    // A failing attempt schedules nothing.
+    let r = submit(wrong).await;
+    assert_eq!(r.body["passed"], false, "{:?}", r.body);
+    assert!(r.body.get("schedule").is_none(), "{:?}", r.body);
+    assert_eq!(count(&app, "SELECT count(*) AS n FROM practice_reviews WHERE user_id = $1", id).await, 0);
+
+    // The first solve: box 1, due in three days, not offered before then.
+    let r = submit(right).await;
+    assert_eq!(r.body["schedule"], json!({"change": "scheduled", "box": 1, "due": day(3)}), "{:?}", r.body);
+    assert_eq!(daily().await.body["code_again"], Value::Null);
+
+    // Solving it again early changes nothing.
+    let r = submit(right).await;
+    assert_eq!(r.body["schedule"], json!({"change": "unchanged", "box": 1, "due": day(3)}));
+    assert_eq!(practice_row(&app, id).await, (1, day(3), None));
+
+    // Three days on (as if): due, and offered to solve from scratch. With
+    // every problem solved there is no new one to suggest.
+    exec(&app, "UPDATE practice_reviews SET due = due - 3 WHERE user_id = $1", id).await;
+    exec(&app, "UPDATE submissions SET created_at = created_at - interval '3 days' WHERE user_id = $1", id).await;
+    let plan = daily().await;
+    assert_eq!(
+        plan.body["code_again"],
+        json!({"slug": "add-two", "title": "Add Two", "difficulty": "easy", "path": "/practice/add-two?again=1",
+               "days_since_solved": 3, "due_count": 1, "done": false, "comes_back": null})
+    );
+    assert_eq!(plan.body["code"], Value::Null, "no problem is offered again at random");
+
+    // A failing attempt changes nothing, and is left to the "solve again" step.
+    assert_eq!(submit(wrong).await.body["passed"], false);
+    assert_eq!(practice_row(&app, id).await, (1, today.to_string(), None));
+    let plan = daily().await;
+    assert_eq!(plan.body["code_again"]["done"], false);
+    assert_eq!(plan.body["code"], Value::Null, "not shown twice");
+
+    // Solved once due: up a box, a week away, and today's step is done.
+    let r = submit(right).await;
+    assert_eq!(r.body["schedule"], json!({"change": "advanced", "box": 2, "due": day(7)}));
+    assert_eq!(practice_row(&app, id).await, (2, day(7), Some(today.to_string())));
+    assert_eq!(
+        daily().await.body["code_again"],
+        json!({"slug": "add-two", "title": "Add Two", "difficulty": "easy", "path": "/practice/add-two",
+               "days_since_solved": 0, "due_count": 0, "done": true, "comes_back": day(7)})
+    );
+
+    // One a day: due again (as if), it still shows as today's done step.
+    exec(&app, "UPDATE practice_reviews SET due = due - 7 WHERE user_id = $1", id).await;
+    let plan = daily().await;
+    assert_eq!((&plan.body["code_again"]["done"], &plan.body["code_again"]["due_count"]), (&json!(true), &json!(1)));
+    // The next day it is offered again.
+    exec(&app, "UPDATE practice_reviews SET solved_again_on = solved_again_on - 1 WHERE user_id = $1", id).await;
+    assert_eq!(daily().await.body["code_again"]["done"], false);
+}
+
+#[tokio::test]
+async fn the_migration_schedules_every_solved_problem_in_box_one() {
+    use sea_orm::TransactionTrait;
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    // All of it runs in one transaction that is rolled back at the end: the
+    // backfill reads every learner's submissions, and the tests running
+    // beside this one must never see what it writes.
+    let txn = app.db.begin().await.unwrap();
+    let run = |sql: String| {
+        let txn = &txn;
+        async move {
+            txn.execute_raw(Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, [id.into()]))
+                .await
+                .unwrap();
+        }
+    };
+    let schedule = || async {
+        txn.query_all_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT problem_slug, box, due::text AS due FROM practice_reviews WHERE user_id = $1 ORDER BY problem_slug",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let slug: String = r.try_get("", "problem_slug").unwrap();
+            (slug, r.try_get::<i16>("", "box").unwrap(), r.try_get::<String>("", "due").unwrap())
+        })
+        .collect::<Vec<_>>()
+    };
+    let backfill = || async { txn.execute_unprepared(migration::PRACTICE_BACKFILL).await.unwrap() };
+
+    // Solved before the schedule existed, the latest pass at 20:00 UTC on
+    // 10 March: the 11th in Auckland. A later failing attempt and a problem
+    // never passed do not count.
+    run("UPDATE users SET timezone = 'Pacific/Auckland' WHERE id = $1".into()).await;
+    let old = |slug: &str, passed: bool, at: &str| {
+        format!(
+            "INSERT INTO submissions (id, user_id, target_kind, target_slug, language, code, passed, passed_count, \
+             total_count, results, created_at) \
+             VALUES (gen_random_uuid(), $1, 'problem', '{slug}', 'python', '', {passed}, 0, 2, '[]', '{at}')"
+        )
+    };
+    run(old("add-two", true, "2026-03-01 10:00+00")).await;
+    run(old("add-two", true, "2026-03-10 20:00+00")).await;
+    run(old("add-two", false, "2026-03-12 10:00+00")).await;
+    run(old("never-passed", false, "2026-03-12 10:00+00")).await;
+    backfill().await;
+    assert_eq!(
+        schedule().await,
+        [("add-two".to_string(), 1, "2026-03-14".to_string())],
+        "three days after their own day"
+    );
+
+    // A schedule that exists is left as it is.
+    run("UPDATE practice_reviews SET box = 3, due = '2026-06-01' WHERE user_id = $1".into()).await;
+    backfill().await;
+    assert_eq!(schedule().await, [("add-two".to_string(), 3, "2026-06-01".to_string())]);
+
+    // Misses count from the migration on: a question starts with none,
+    // whatever its box.
+    run("INSERT INTO review_items (user_id, question, box, due) VALUES ($1, 'basics/intro/hello#1', 1, '2026-03-13')"
+        .into())
+    .await;
+    let lapses = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT lapses FROM review_items WHERE user_id = $1",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lapses.try_get::<i16>("", "lapses").unwrap(), 0);
+    txn.rollback().await.unwrap();
+    assert_eq!(
+        count(&app, "SELECT count(*) AS n FROM practice_reviews WHERE user_id = $1", id).await,
+        0,
+        "rolled back"
+    );
+}
+
+#[tokio::test]
+async fn every_miss_of_a_review_question_counts_and_a_right_answer_never_takes_one_back() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let lapses = |n: u8| {
+        let sql = format!(
+            "SELECT lapses::bigint AS n FROM review_items WHERE user_id = $1 AND question = 'basics/intro/hello#{n}'"
+        );
+        let app = &app;
+        async move { count(app, &sql, id).await }
+    };
+    let quiz = |answers: Value| {
+        app.call(
+            "POST",
+            "/api/quizzes/basics/intro/hello/grade",
+            Some(json!({ "answers": answers })),
+            Some(&cookie),
+            true,
+        )
+    };
+
+    // A graded quiz: each missed question counts once.
+    assert_eq!(quiz(json!([1, 0])).await.status, StatusCode::OK);
+    assert_eq!((lapses(1).await, lapses(2).await), (0, 1));
+    assert_eq!(quiz(json!([0, 0])).await.status, StatusCode::OK);
+    assert_eq!((lapses(1).await, lapses(2).await), (1, 2));
+
+    // The text review: a wrong answer counts, a right one changes nothing.
+    exec(&app, "UPDATE review_items SET due = due - 1 WHERE user_id = $1", id).await;
+    let answer = |question: &'static str, chosen: usize| {
+        let body = json!({"question": question, "chosen": chosen});
+        app.call("POST", "/api/daily/review/answer", Some(body), Some(&cookie), true)
+    };
+    assert_eq!(answer("basics/intro/hello#2", 0).await.body["correct"], false);
+    assert_eq!(answer("basics/intro/hello#1", 1).await.body["correct"], true);
+    assert_eq!((lapses(1).await, lapses(2).await), (1, 3));
+
+    // The audio review: "missed it" counts once, however often it is set.
+    let day: chrono::NaiveDate =
+        app.call("GET", "/api/daily", None, Some(&cookie), false).await.body["day"].as_str().unwrap().parse().unwrap();
+    let items = json!([{"question": "basics/intro/hello#1", "lesson": "basics/intro/hello", "lesson_title": "Hello",
+                        "start": 0.0, "box": 3, "got": null}]);
+    app.db
+        .execute_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "INSERT INTO audio_reviews (user_id, day, key, items, duration, bytes) VALUES ($1, $2, 'reviews/x.mp3', $3, 1, 1)",
+            [id.into(), day.into(), items.into()],
+        ))
+        .await
+        .unwrap();
+    for got in [false, false, true] {
+        app.state.review.grade(id, day, "basics/intro/hello#1", got).await.unwrap();
+    }
+    assert_eq!((lapses(1).await, lapses(2).await), (2, 3));
+}
+
+#[tokio::test]
+async fn weak_spots_rank_lessons_by_misses_on_questions_not_yet_learned() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let weak = || async { app.call("GET", "/api/daily", None, Some(&cookie), false).await.body["weak"].clone() };
+    assert_eq!(weak().await, json!([]));
+    exec(
+        &app,
+        "INSERT INTO review_items (user_id, question, box, due, lapses) VALUES \
+           ($1, 'basics/intro/hello#1', 1, current_date, 3), \
+           ($1, 'basics/intro/hello#2', 4, current_date, 5), \
+           ($1, 'lang/syntax/loops#1', 2, current_date, 2), \
+           ($1, 'lang/syntax/loops#2', 3, current_date, 2), \
+           ($1, 'lang/syntax/loops#3', 1, current_date, 0), \
+           ($1, 'lang/syntax/variables#1', 1, current_date, 1), \
+           ($1, 'gone/lesson/here#1', 1, current_date, 9)",
+        id,
+    )
+    .await;
+    // hello#2 is in box 4: learned since its misses. variables has one miss,
+    // under the threshold of two. A lesson no longer in the curriculum is
+    // left out.
+    assert_eq!(
+        weak().await,
+        json!([
+            {"slug": "lang/syntax/loops", "title": "Loops", "misses": 4, "questions": 2},
+            {"slug": "basics/intro/hello", "title": "Hello", "misses": 3, "questions": 1},
+        ])
+    );
+    exec(&app, "UPDATE review_items SET lapses = 2 WHERE user_id = $1 AND question = 'lang/syntax/variables#1'", id)
+        .await;
+    assert_eq!(weak().await.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn an_enrolled_elective_offers_an_exercise_from_the_lessons_opened() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let daily = || app.call("GET", "/api/daily", None, Some(&cookie), false);
+    let status = |lesson: &'static str, status: &'static str| {
+        let path = format!("/api/progress/lessons/{lesson}");
+        let (app, cookie) = (&app, &cookie);
+        async move { app.call("PUT", &path, Some(json!({ "status": status })), Some(cookie), true).await }
+    };
+    let submitted = |exercise: &str, passed: bool, at: &str| {
+        format!(
+            "INSERT INTO submissions (id, user_id, target_kind, target_slug, language, code, passed, passed_count, \
+             total_count, results, created_at) \
+             VALUES (gen_random_uuid(), $1, 'exercise', 'lang/syntax/loops#{exercise}', 'rust', '', {passed}, 0, 2, \
+                     '[]', {at})"
+        )
+    };
+
+    // Not enrolled: nothing, even with a lesson open. Enrolled with no lesson
+    // opened: the next lesson (Variables) has no exercise, so still nothing.
+    status("lang/syntax/loops", "in_progress").await;
+    assert_eq!(daily().await.body["elective_code"], json!([]));
+    exec(&app, "DELETE FROM lesson_progress WHERE user_id = $1", id).await;
+    let r = app.call("PUT", "/api/electives/lang", Some(json!({"enrolled": true})), Some(&cookie), true).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(daily().await.body["elective_code"], json!([]));
+
+    // A lesson in progress offers its first unsolved exercise.
+    status("lang/syntax/loops", "in_progress").await;
+    let rust_add = json!({
+        "track_slug": "lang", "track_title": "A Language", "slug": "lang/syntax/loops#rust-add",
+        "title": "Fix it: add two numbers", "lesson_slug": "lang/syntax/loops", "lesson_title": "Loops",
+        "path": "/learn/lang/syntax/loops#exercise-rust-add", "attempted": false, "passed": false,
+    });
+    assert_eq!(daily().await.body["elective_code"], json!([rust_add]));
+
+    // Solved on an earlier day: the next one.
+    exec(&app, &submitted("rust-add", true, "now() - interval '2 days'"), id).await;
+    let plan = daily().await;
+    assert_eq!(plan.body["elective_code"][0]["slug"], "lang/syntax/loops#go-add");
+    assert_eq!(plan.body["elective_code"][0]["path"], "/learn/lang/syntax/loops#exercise-go-add");
+
+    // Everything in the lessons opened is solved, and the next lesson has
+    // no exercise: nothing to offer.
+    exec(&app, &submitted("go-add", true, "now() - interval '2 days'"), id).await;
+    assert_eq!(daily().await.body["elective_code"], json!([]));
+
+    // Today's attempt stays the day's exercise, solved or not.
+    exec(&app, &submitted("rust-add", false, "now()"), id).await;
+    let plan = daily().await;
+    let mut attempted = rust_add.clone();
+    attempted["attempted"] = json!(true);
+    assert_eq!(plan.body["elective_code"], json!([attempted]));
+    assert_eq!(plan.body["code"]["path"], "/learn/lang/syntax/loops#exercise-rust-add", "the Code row links to it too");
+    exec(&app, &submitted("rust-add", true, "now()"), id).await;
+    assert_eq!(daily().await.body["elective_code"][0]["passed"], true);
+
+    // Leaving the track takes it out of the plan.
+    app.call("PUT", "/api/electives/lang", Some(json!({"enrolled": false})), Some(&cookie), true).await;
+    assert_eq!(daily().await.body["elective_code"], json!([]));
+}
+
 #[tokio::test]
 async fn the_reminder_goes_once_a_day_to_learners_whose_goal_is_open() {
     let Some(app) = test_app().await else { return };

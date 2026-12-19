@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Daily } from "../lib/types";
-import { ActivityCalendar, Badges, freezeNote, paceText, TodayCard } from "./Daily";
+import type { CodeAgainPlan, Daily } from "../lib/types";
+import { ActivityCalendar, Badges, freezeNote, paceText, TodayCard, WeakSpots } from "./Daily";
 
 /** A lesson step not yet started. */
 const UNREAD = { continue_at: null, sections_reached: 0, sections_total: 3, minutes_left: 12, next_section_minutes: 4, done: false };
@@ -14,7 +14,10 @@ const daily = (over: Partial<Daily> = {}): Daily => ({
   goal_met: false,
   streak: { days: 3, longest: 5, frozen: [], freeze_available: true },
   review: { done: 0, remaining: 4 },
-  code: { kind: "problem", slug: "two-sum", title: "Two Sum", difficulty: "easy", path: "/practice/two-sum", attempted: false, passed: false, again: false },
+  code: { kind: "problem", slug: "two-sum", title: "Two Sum", difficulty: "easy", path: "/practice/two-sum", attempted: false, passed: false },
+  code_again: null,
+  elective_code: [],
+  weak: [],
   lesson: { slug: "basics/intro/hello", title: "Hello", module_title: "Intro", minutes: 12, ...UNREAD },
   electives: [],
   calendar: [{ day: "2026-12-10", minutes: 20, active: true, goal_met: true, frozen: false }],
@@ -103,6 +106,79 @@ describe("the pace line", () => {
       "298.7 h of the roadmap remaining · about 38 weeks at your planned 8 h a week · about 143 weeks at your pace over the last 4 weeks (2.1 h a week)",
     );
     expect(paceText({ ...kept, measured_days: 10 })).toContain("at your pace so far (2.1 h a week)");
+  });
+});
+
+describe("the Today card's coding steps", () => {
+  const due: CodeAgainPlan = {
+    slug: "valid-anagram",
+    title: "Valid Anagram",
+    difficulty: "easy",
+    path: "/practice/valid-anagram?again=1",
+    days_since_solved: 4,
+    due_count: 3,
+    done: false,
+    comes_back: null,
+  };
+
+  it("offers a solved problem again under the Code row", () => {
+    render(<TodayCard daily={daily({ code_again: due })} />, { wrapper: MemoryRouter });
+    const row = screen.getByTestId("solve-again");
+    expect(row.getAttribute("href")).toBe("/practice/valid-anagram?again=1");
+    expect(row.textContent).toContain("Solve again");
+    expect(row.textContent).toContain("last solved 4 days ago, 2 more due");
+    expect(row.textContent).not.toContain("Done");
+    const links = screen.getAllByRole("link").map((l) => l.getAttribute("href"));
+    expect(links.indexOf("/practice/two-sum")).toBeLessThan(links.indexOf("/practice/valid-anagram?again=1"));
+  });
+
+  it("ticks the problem solved again today and says when it comes back", () => {
+    const done = { ...due, path: "/practice/valid-anagram", done: true, due_count: 2, comes_back: "2026-12-19" };
+    render(<TodayCard daily={daily({ code_again: done })} />, { wrapper: MemoryRouter });
+    const row = screen.getByTestId("solve-again");
+    expect(row.textContent).toContain("Done");
+    expect(row.textContent).toContain("solved again, back in 7 days");
+    expect(row.textContent).not.toContain("more due");
+  });
+
+  it("leaves the Code row out when nothing new is left and a problem is due again", () => {
+    render(<TodayCard daily={daily({ code: null, code_again: due })} />, { wrapper: MemoryRouter });
+    expect(screen.queryByText(/^Code$/)).toBeNull();
+    expect(screen.getByTestId("solve-again")).toBeTruthy();
+    cleanup();
+    render(<TodayCard daily={daily({ code: null })} />, { wrapper: MemoryRouter });
+    expect(screen.getByText(/Nothing new to solve/)).toBeTruthy();
+  });
+
+  it("offers an exercise from each enrolled elective after the core coding rows", () => {
+    const elective_code = [
+      { track_slug: "rust", track_title: "Rust", slug: "rust/own/borrow#fix-it", title: "Fix the borrow", lesson_slug: "rust/own/borrow", lesson_title: "Borrowing", path: "/learn/rust/own/borrow#exercise-fix-it", attempted: false, passed: false },
+      { track_slug: "go", track_title: "Go", slug: "go/conc/chan#close", title: "Close the channel", lesson_slug: "go/conc/chan", lesson_title: "Channels", path: "/learn/go/conc/chan#exercise-close", attempted: true, passed: true },
+    ];
+    render(<TodayCard daily={daily({ code_again: due, elective_code })} />, { wrapper: MemoryRouter });
+    const rust = screen.getByRole("link", { name: /Code · Rust.*Fix the borrow.*Borrowing/ });
+    expect(rust.getAttribute("href")).toBe("/learn/rust/own/borrow#exercise-fix-it");
+    const go = screen.getByRole("link", { name: /Code · Go.*Close the channel.*solved/ });
+    expect(go.textContent).toContain("Done");
+    const links = screen.getAllByRole("link").map((l) => l.getAttribute("href"));
+    expect(links.indexOf("/practice/valid-anagram?again=1")).toBeLessThan(links.indexOf("/learn/rust/own/borrow#exercise-fix-it"));
+    expect(links.indexOf("/learn/go/conc/chan#exercise-close")).toBeLessThan(links.indexOf("/learn/basics/intro/hello"));
+  });
+});
+
+describe("weak spots", () => {
+  it("lists each lesson with its misses, and nothing when there are none", () => {
+    const weak = [
+      { slug: "a/b/heaps", title: "Heaps", misses: 4, questions: 2 },
+      { slug: "a/b/tries", title: "Tries", misses: 2, questions: 1 },
+    ];
+    render(<WeakSpots weak={weak} />, { wrapper: MemoryRouter });
+    expect(screen.getByRole("heading", { name: "Worth another look" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Heaps missed 4 times across 2 questions" }).getAttribute("href")).toBe("/learn/a/b/heaps");
+    expect(screen.getByRole("link", { name: "Tries missed 2 times across 1 question" })).toBeTruthy();
+    cleanup();
+    const { container } = render(<WeakSpots weak={[]} />, { wrapper: MemoryRouter });
+    expect(container.textContent).toBe("");
   });
 });
 

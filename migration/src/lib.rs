@@ -36,7 +36,12 @@ mod m0019_report_submission;
 mod m0020_daily_learning;
 mod m0021_track_enrolments;
 mod m0022_reading_position;
+mod m0023_practice_reviews;
 mod m0024_push_subscriptions;
+
+/// The practice schedule's backfill, run by m0023; public so a test can run
+/// it inside a transaction it rolls back.
+pub use m0023_practice_reviews::BACKFILL as PRACTICE_BACKFILL;
 
 pub struct Migrator;
 
@@ -66,6 +71,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0020_daily_learning::Migration),
             Box::new(m0021_track_enrolments::Migration),
             Box::new(m0022_reading_position::Migration),
+            Box::new(m0023_practice_reviews::Migration),
             Box::new(m0024_push_subscriptions::Migration),
         ]
     }

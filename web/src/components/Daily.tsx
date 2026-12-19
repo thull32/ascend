@@ -1,10 +1,10 @@
 // The dashboard's daily pieces: the Today card (goal ring and plan), the
 // activity calendar and the badges. Data comes from GET /api/daily.
-import { Award, BookOpen, CheckCircle2, Circle, Code2, Lock, RotateCcw, X } from "lucide-react";
+import { Award, BookOpen, CheckCircle2, Circle, Code2, Lock, Repeat, RotateCcw, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { calendarGrid, formatDay, type CalendarCell } from "../lib/days";
-import type { Daily, DailyBadge, LessonPlan, Pace } from "../lib/types";
+import { calendarGrid, describeDue, formatDay, type CalendarCell } from "../lib/days";
+import type { CodeAgainPlan, Daily, DailyBadge, LessonPlan, Pace, WeakLesson } from "../lib/types";
 import { cn, difficultyColor, formatHours } from "../lib/utils";
 import { Badge, Card } from "./ui";
 
@@ -116,8 +116,63 @@ export function paceText(pace: Pace): string {
   return parts.join(" · ");
 }
 
+/** A solved problem due to be solved again, or the one solved again today. */
+function SolveAgainRow({ plan, today }: { plan: CodeAgainPlan; today: string }) {
+  const ago = plan.days_since_solved;
+  const others = plan.done ? 0 : plan.due_count - 1;
+  return (
+    <PlanRow
+      to={plan.path}
+      testId="solve-again"
+      icon={<Repeat className="h-4 w-4" />}
+      label="Solve again"
+      done={plan.done}
+      detail={
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>{plan.title}</span>
+          <Badge className={difficultyColor(plan.difficulty)}>{plan.difficulty}</Badge>
+          <span className="text-xs text-muted">
+            {plan.done && plan.comes_back
+              ? `solved again, back ${describeDue(today, plan.comes_back)}`
+              : ago != null
+                ? `last solved ${ago === 1 ? "yesterday" : `${ago} days ago`}`
+                : "solved before"}
+            {others > 0 ? `, ${others} more due` : ""}
+          </span>
+        </span>
+      }
+    />
+  );
+}
+
+/** Lessons whose review questions the learner keeps missing. Nothing when
+ *  there are none. */
+export function WeakSpots({ weak }: { weak: WeakLesson[] }) {
+  if (weak.length === 0) return null;
+  return (
+    <Card>
+      <h2 className="font-medium" id="weak-heading">
+        Worth another look
+      </h2>
+      <p className="mt-1 text-xs text-muted">The lessons whose review questions you have missed most. Rereading one can make its questions stick.</p>
+      <ul className="mt-3 space-y-2 text-sm" aria-labelledby="weak-heading">
+        {weak.map((w) => (
+          <li key={w.slug}>
+            <Link to={`/learn/${w.slug}`} className="group flex flex-wrap items-baseline gap-x-2">
+              <span className="text-accent group-hover:underline">{w.title}</span>{" "}
+              <span className="text-xs text-muted">
+                missed {plural(w.misses, "time")} across {plural(w.questions, "question")}
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 export function TodayCard({ daily, footer }: { daily: Daily; footer?: ReactNode }) {
-  const { review, code, lesson, electives } = daily;
+  const { review, code, code_again, elective_code, lesson, electives } = daily;
   const remaining = daily.goal_minutes - daily.minutes;
   return (
     <Card className="lg:col-span-2">
@@ -149,20 +204,35 @@ export function TodayCard({ daily, footer }: { daily: Daily; footer?: ReactNode 
             <PlanRow
               to={code.path}
               icon={<Code2 className="h-4 w-4" />}
-              label={code.again ? "Code, again" : "Code"}
+              label="Code"
               done={code.attempted}
               detail={
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span>{code.title}</span>
                   {code.difficulty ? <Badge className={difficultyColor(code.difficulty)}>{code.difficulty}</Badge> : null}
                   {code.attempted ? <span className="text-xs text-muted">{code.passed ? "solved" : "attempted, not passing yet"}</span> : null}
-                  {code.again && !code.attempted ? <span className="text-xs text-muted">you have solved every problem; try this one again</span> : null}
                 </span>
               }
             />
-          ) : (
-            <PlanRow icon={<Code2 className="h-4 w-4" />} label="Code" detail="No problem to suggest" muted />
+          ) : code_again ? null : (
+            <PlanRow icon={<Code2 className="h-4 w-4" />} label="Code" detail="Nothing new to solve. Solved problems come back here when they are due again." muted />
           )}
+          {code_again ? <SolveAgainRow plan={code_again} today={daily.day} /> : null}
+          {elective_code.map((e) => (
+            <PlanRow
+              key={e.track_slug}
+              to={e.path}
+              icon={<Code2 className="h-4 w-4" />}
+              label={`Code · ${e.track_title}`}
+              done={e.attempted}
+              detail={
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>{e.title}</span>
+                  <span className="text-xs text-muted">{e.attempted ? (e.passed ? "solved" : "attempted, not passing yet") : e.lesson_title}</span>
+                </span>
+              }
+            />
+          ))}
           {lesson ? (
             <PlanRow
               to={lessonLink(lesson)}

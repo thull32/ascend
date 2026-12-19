@@ -175,6 +175,49 @@ test.describe("authenticated flows", () => {
     expect(graded.tests.length).toBe(graded.total_count);
   });
 
+  test("solving a problem again starts from the starter code and keeps the earlier attempt", async ({ page }) => {
+    const solution =
+      "function two_sum(nums, target) {\n  const seen = new Map();\n  for (let i = 0; i < nums.length; i++) {\n    if (seen.has(target - nums[i])) return [seen.get(target - nums[i]), i];\n    seen.set(nums[i], i);\n  }\n  return [];\n}\n";
+    const typeSolution = async () => {
+      await page.locator(".cm-content").click();
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.press("Delete");
+      await page.keyboard.insertText(solution);
+    };
+    await register(page);
+    await page.goto("/practice/two-sum");
+    await page.getByRole("button", { name: "JavaScript" }).click();
+    await typeSolution();
+    await page.getByTestId("run-tests").click();
+    await expect(page.getByTestId("server-verdict")).toContainText("Solved: the server's check passed all", { timeout: 60_000 });
+
+    const problem = await (await page.request.get("/api/problems/two-sum")).json();
+    const starter: string = problem.signatures.javascript.starter;
+    await page.goto("/practice/two-sum?again=1");
+    await expect(page.getByTestId("again-note")).toHaveText("Solving again from scratch. Your earlier attempts are under Past attempts.");
+    await page.getByRole("button", { name: "JavaScript" }).click();
+    const editor = page.locator(".cm-content");
+    await expect(editor).toContainText(starter.trim().split("\n")[0]);
+    await expect(editor).not.toContainText("seen.set");
+    await expect(page.getByTestId("restored-attempt")).toHaveCount(0);
+
+    // The earlier attempt is listed, behind a closed disclosure.
+    const past = page.getByRole("button", { name: "Your past attempts" });
+    await expect(past).toHaveAttribute("aria-expanded", "false");
+    await past.click();
+    await expect(page.getByTestId("past-attempts")).toContainText("Passed");
+
+    // Solved again before it is due: the page says when it comes back.
+    await typeSolution();
+    await page.getByTestId("run-tests").click();
+    await expect(page.getByTestId("server-verdict")).toContainText("It was not due yet, so it still comes back on", { timeout: 60_000 });
+
+    // The usual page still opens on the saved draft.
+    await page.goto("/practice/two-sum");
+    await page.getByRole("button", { name: "JavaScript" }).click();
+    await expect(page.locator(".cm-content")).toContainText("seen.set");
+  });
+
   test("quiz grading and comments", async ({ page }) => {
     await register(page);
     await page.goto("/learn/data-structures/hashing/hash-tables");

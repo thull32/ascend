@@ -61,6 +61,9 @@ pub struct GradedSubmission {
     pub diagnostics: Vec<ascend_builder::Diagnostic>,
     /// Rust/Go: `lint`, and `forbid` when the exercise has rules; empty otherwise.
     pub checks: Vec<Check>,
+    /// A passing problem: when it is due to be solved again (`practice`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<super::practice::Schedule>,
 }
 
 #[derive(Clone)]
@@ -220,12 +223,23 @@ impl SubmissionService {
         };
         let saved = model.insert(&self.db).await?;
         super::activity::record(&self.db, user_id).await?;
+        // A solved problem comes back to be solved again later. The attempt
+        // is stored by now, so a scheduling failure must not fail it.
+        let schedule = if saved.passed && saved.target_kind == "problem" {
+            super::practice::record_pass(&self.db, user_id, &saved.target_slug)
+                .await
+                .inspect_err(|e| tracing::warn!(error = %e, "could not schedule a solved problem"))
+                .ok()
+        } else {
+            None
+        };
         Ok(GradedSubmission {
             submission: saved,
             compile_error: outcome.compile_error,
             tests,
             diagnostics: vec![],
             checks: vec![],
+            schedule,
         })
     }
 
@@ -278,6 +292,7 @@ impl SubmissionService {
             tests: verdict.tests,
             diagnostics: verdict.diagnostics,
             checks: verdict.checks,
+            schedule: None,
         })
     }
 

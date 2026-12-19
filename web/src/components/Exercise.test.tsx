@@ -36,7 +36,7 @@ vi.mock("../runner", () => ({
   onRunnerStatus: () => () => {},
 }));
 
-import ExerciseBlock from "./Exercise";
+import ExerciseBlock, { CodeRunner } from "./Exercise";
 import { ApiError } from "../lib/api";
 
 const RUST_STARTER = "pub fn add(a: i32, b: i32) -> i32 {\n    let unused = 1;\n    a - b\n}\n";
@@ -423,6 +423,79 @@ describe("Python exercise (browser runner)", () => {
     expect(within(results).queryByTestId("program-counts")).toBeNull();
     await waitFor(() => expect(within(results).getByTestId("server-verdict").textContent).toMatch(/Solved: the server's check passed all 1 tests/));
     expect(mocks.post).toHaveBeenCalledWith("/submissions", expect.objectContaining({ language: "python", target_slug: "lesson#add" }));
+  });
+});
+
+describe("solving a problem again", () => {
+  const STARTER = "def add_two(a, b):\n    pass\n";
+  const DRAFT = "def add_two(a, b):\n    return a + b  # my draft\n";
+  const attempt = { ...graded(), target_kind: "problem", target_slug: "add-two", language: "python", code: "def add_two(a, b):\n    return a + b\n", total_count: 2, passed_count: 2 };
+
+  function renderAgain(again: boolean) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <CodeRunner targetKind="problem" targetSlug="add-two" entry="add_two" languages={["python"]} starter={{ python: STARTER }} tests={[{ args: [1, 2], expected: 3 }]} hints={[]} timeLimitMs={2000} again={again} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+  const editorText = () => viewIn(document.body).state.doc.toString();
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.setItem("ascend:code:add-two:python", DRAFT);
+    mocks.get.mockResolvedValue([attempt]);
+  });
+
+  it("starts from the starter code and leaves the saved draft alone", async () => {
+    renderAgain(true);
+    expect(screen.getByTestId("again-note").textContent).toBe("Solving again from scratch. Your earlier attempts are under Past attempts.");
+    await waitFor(() => expect(mocks.get).toHaveBeenCalled());
+    expect(editorText()).toBe(STARTER);
+    expect(screen.queryByTestId("restored-attempt")).toBeNull();
+    expect(screen.getByRole("button", { name: /Your past attempts/ }).getAttribute("aria-expanded")).toBe("false");
+    expect(localStorage.getItem("ascend:code:add-two:python")).toBe(DRAFT);
+    cleanup();
+    // The usual page still opens on the draft.
+    renderAgain(false);
+    expect(editorText()).toBe(DRAFT);
+    expect(screen.queryByTestId("again-note")).toBeNull();
+  });
+
+  const passing = () => mocks.runTests.mockResolvedValue({ id: 1, kind: "run", totalMs: 3, results: [{ index: 0, passed: true, args: [1, 2], expected: 3, actual: 3, ms: 0.1 }] });
+  const verdict = () => screen.getByTestId("server-verdict").textContent;
+
+  it("says when the problem comes back after a pass, and starts from scratch next time", async () => {
+    passing();
+    mocks.post.mockResolvedValue({ ...attempt, schedule: { change: "advanced", box: 2, due: "2026-12-26" } });
+    renderAgain(true);
+    // This attempt's draft is kept for the tab, apart from the saved one.
+    expect(sessionStorage.getItem("ascend:code:add-two:python:again")).toBe(STARTER);
+    const results = await run();
+    await waitFor(() => expect(within(results).getByTestId("server-verdict").textContent).toMatch(/^Solved again: the server's check passed all 2 tests\. It comes back on .*26.*\.$/));
+    expect(sessionStorage.getItem("ascend:code:add-two:python:again")).toBeNull();
+    expect(localStorage.getItem("ascend:code:add-two:python")).toBe(DRAFT);
+    mocks.post.mockResolvedValue({ ...attempt, schedule: { change: "unchanged", box: 2, due: "2026-12-20" } });
+    fireEvent.click(screen.getByTestId("run-tests"));
+    await waitFor(() => expect(verdict()).toMatch(/It was not due yet, so it still comes back on/));
+  });
+
+  it("says when a problem comes back after any passing solve", async () => {
+    passing();
+    mocks.post.mockResolvedValue({ ...attempt, schedule: { change: "scheduled", box: 1, due: "2026-12-22" } });
+    renderAgain(false);
+    await run();
+    await waitFor(() => expect(verdict()).toMatch(/^Solved: the server's check passed all 2 tests\. Saved to your progress\. It comes back on .*22.* to solve again\.$/));
+    mocks.post.mockResolvedValue({ ...attempt, schedule: { change: "advanced", box: 2, due: "2026-12-26" } });
+    fireEvent.click(screen.getByTestId("run-tests"));
+    await waitFor(() => expect(verdict()).toMatch(/^Solved again: the server's check passed all 2 tests\. It comes back on .*26.*\.$/));
+    // Solved early without asking to solve again: the usual words.
+    mocks.post.mockResolvedValue({ ...attempt, schedule: { change: "unchanged", box: 2, due: "2026-12-26" } });
+    fireEvent.click(screen.getByTestId("run-tests"));
+    await waitFor(() => expect(verdict()).toBe("Solved: the server's check passed all 2 tests. Saved to your progress."));
+    expect(localStorage.getItem("ascend:code:add-two:python")).toBe(DRAFT);
   });
 });
 

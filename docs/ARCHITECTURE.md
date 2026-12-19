@@ -73,12 +73,12 @@ versions the projects' own manifests declare, not the builder's pins.
 
 ## Data
 
-Twenty-nine tables in twenty-three append-only migrations (`migration/src`):
+Thirty tables in twenty-four append-only migrations (`migration/src`):
 
 | Area | Tables |
 |---|---|
 | Identity and security | `users`, `sessions`, `login_devices`, `email_tokens`, `rate_limits` (unlogged), `invites`, `invite_redemptions` |
-| Learning | `lesson_progress`, `module_preferences`, `quiz_attempts`, `submissions`, `activity_days`, `review_items`, `track_enrolments` |
+| Learning | `lesson_progress`, `module_preferences`, `quiz_attempts`, `submissions`, `activity_days`, `review_items`, `practice_reviews`, `track_enrolments` |
 | Daily goal | `study_days`, `badges`, `push_subscriptions` |
 | Audio | `audio_feeds`, `audio_listens`, `audio_reviews` |
 | AI | `conversations`, `messages`, `ai_usage`, `interviews` |
@@ -101,7 +101,7 @@ the day's goal met there. The streak is unchanged in kind: it counts `activity_d
 time on a page fills the goal but never the streak, and one missed day a week is forgiven
 (`services/activity.rs`). Today's plan offers a short text review (up to eight questions on the same Leitner
 schedule as the audio review, `review_items`; at most five new questions a day and two from one lesson,
-counted in `study_days.introduced`), one coding problem, the core roadmap's next lesson and the next lesson of
+counted in `study_days.introduced`), one new coding problem, the core roadmap's next lesson and the next lesson of
 each elective track the learner is enrolled in. A lesson step picks up where the learner stopped: the lesson
 page reports the furthest section heading (a level-2 heading) scrolled past, and the server keeps it in
 `lesson_progress.read_position` (m0022), moving it only forward (`services/reading.rs`). An advance at least
@@ -110,7 +110,15 @@ page reports the furthest section heading (a level-2 heading) scrolled past, and
 estimates the minutes left from the share of the lesson's text after it, and is done for the day once a
 section was read or a lesson finished. The overview also gives the pace: the roadmap's remaining hours at
 the weekly hours the learner planned (`users.weekly_hours`) and at the hours a week they actually studied
-over the last 28 days. Badges are awarded
+over the last 28 days. Solved problems come back (`services/practice.rs`): every
+passing problem submission feeds a second Leitner schedule, `practice_reviews` (m0023), with gaps of 3, 7, 21,
+60 and 120 days; a solve before the problem is due changes nothing, and the plan offers one due problem a day to
+solve again from the starter code (`/practice/<slug>?again=1`, which leaves the saved draft and attempts alone).
+Each enrolled elective also offers an exercise: the first one without a passing attempt in the track's lessons the
+learner has opened, else in its next lesson. `review_items.lapses` counts every miss of a review question (quiz,
+text review, audio review) from m0023 on, with no backfill (box 1 is no sign of a miss: the audio review puts a
+question heard for the first time there), and the plan names up to three lessons whose questions, still in box 3 or lower,
+were missed at least twice in all. Badges are awarded
 when the overview is read and stored in `badges`. An opt-in reminder goes out from the hourly
 maintenance loop at the learner's chosen local hour (`users.reminder_hour`) while their goal is still open,
 through every channel they have: email to a confirmed address when Resend is set up, and a push

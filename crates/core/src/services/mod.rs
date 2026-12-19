@@ -12,6 +12,7 @@ pub mod electives;
 pub mod funnel;
 pub mod grading;
 pub mod interviews;
+pub mod practice;
 pub mod programs;
 pub mod progress;
 pub mod push;

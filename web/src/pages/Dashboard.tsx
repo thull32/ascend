@@ -3,7 +3,7 @@ import { Link, Navigate } from "react-router";
 import { useAuth } from "../lib/auth";
 import { useCurriculum, useDaily, useDismissNewBadges, useProgress, useRoadmap } from "../lib/queries";
 import { Card, ErrorBox, PageTitle, Progress, Spinner } from "../components/ui";
-import { ActivityCalendar, Badges, freezeNote, paceText, TodayCard } from "../components/Daily";
+import { ActivityCalendar, Badges, freezeNote, paceText, TodayCard, WeakSpots } from "../components/Daily";
 import { addDays } from "../lib/days";
 import { formatHours } from "../lib/utils";
 
@@ -73,6 +73,11 @@ export default function Dashboard() {
       </div>
       {daily.data ? (
         <>
+          {daily.data.weak.length > 0 ? (
+            <div className="mt-4">
+              <WeakSpots weak={daily.data.weak} />
+            </div>
+          ) : null}
           <div className="mt-4">
             <ActivityCalendar daily={daily.data} />
           </div>
