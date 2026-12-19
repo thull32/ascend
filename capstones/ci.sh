@@ -106,12 +106,16 @@ conformance() {
 check_go() {
 	local ref="$HERE/go/reference" starter="$HERE/go/starter" db
 	db="$(database_for go)" || { step "go: create the database" false; return; }
+	# go.mod and go.sum as `go mod tidy` leaves them: Go's counterpart of the
+	# Rust side's --locked (a build would not notice a stale requirement).
+	step "go: reference go.mod tidy" bash -c "cd '$ref' && go mod tidy -diff"
 	step "go: reference gofmt" bash -c "cd '$ref' && test -z \"\$(gofmt -l .)\" || { gofmt -l .; false; }"
 	step "go: reference vet" bash -c "cd '$ref' && go vet ./..."
 	step "go: reference staticcheck" bash -c "cd '$ref' && go tool staticcheck ./..."
 	step "go: reference tests (race)" bash -c "cd '$ref' && JOBQ_TEST_DATABASE_URL='$db' go test -race -count=1 ./..."
 	step "go: reference build" bash -c "cd '$ref' && go build -o bin/ ./cmd/..." || return
 	conformance go "$ref/bin/jobq" "$ref/bin/jobq-worker" "$db"
+	step "go: starter go.mod tidy" bash -c "cd '$starter' && go mod tidy -diff"
 	step "go: starter gofmt and staticcheck" \
 		bash -c "cd '$starter' && test -z \"\$(gofmt -l .)\" && go tool staticcheck ./..."
 	step "go: starter builds" bash -c "cd '$starter' && go build ./... && go vet ./..."

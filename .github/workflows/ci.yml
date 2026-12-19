@@ -115,6 +115,28 @@ jobs:
         run: |
           bash scripts/builder-toolchains.sh --require-pinned runtimes/builder
           chmod -R u+w runtimes/builder
+      # Every committed Cargo.lock and go.sum says what its manifest needs.
+      # Builds without --locked quietly rewrite a stale lockfile, so nothing
+      # else here would notice. `cargo update --workspace` re-resolves only
+      # the workspace's own packages, so with --locked it fails exactly when
+      # the lockfile would change, reading the registry index but downloading
+      # no crates. Go: `go mod tidy -diff`, with this job's Go (the pinned one,
+      # which the builder's module declares). Not here: the capstones, which
+      # capstones/ci.sh checks with the Go they declare, and the lesson
+      # examples' module, which is deliberately not tidy (its go.mod says why)
+      # and which the code-block check builds with -mod=readonly.
+      - name: Lockfiles match their manifests
+        run: |
+          status=0
+          for lock in $(git ls-files '*Cargo.lock'); do
+            cargo update --workspace --locked --quiet --manifest-path "${lock%Cargo.lock}Cargo.toml" ||
+              { echo "::error file=$lock::$lock is out of step with its Cargo.toml: run cargo update --workspace there and commit it"; status=1; }
+          done
+          for mod in $(git ls-files '*go.mod' ':!:capstones/' ':!:solutions/examples/go/'); do
+            (cd "$(dirname "$mod")" && go mod tidy -diff) ||
+              { echo "::error file=$mod::$mod or its go.sum is not tidy: run go mod tidy there and commit both"; status=1; }
+          done
+          exit $status
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets
       # The builder's HTTP service (src/service.rs, the binary, tests/service.rs)
