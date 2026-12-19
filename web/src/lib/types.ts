@@ -203,6 +203,19 @@ export interface ProgressSummary {
   module_preferences: Record<string, ModulePreference>;
   last_lesson: string | null;
   per_track: { track_slug: string; completed: number; total: number }[];
+  /** Lesson slug to the id of the furthest section heading reached in it. */
+  positions: Record<string, string>;
+}
+
+/** PUT /progress/lessons/<slug>/position. */
+export interface ReadingPosition {
+  heading: string | null;
+  sections_reached: number;
+  sections_total: number;
+  /** The report moved the position forward. */
+  advanced: boolean;
+  /** The advance counted as a section read today. */
+  counted: boolean;
 }
 
 export interface RoadmapModule {
@@ -285,6 +298,8 @@ export interface GradedSubmission extends Submission {
   diagnostics?: Diagnostic[];
   /** Checks beyond the tests (rust/go); absent or [] for python/javascript. */
   checks?: SubmissionCheck[];
+  /** A passing problem: when it is due to be solved again. */
+  schedule?: PracticeSchedule;
 }
 
 export interface GradedTest {
@@ -436,8 +451,56 @@ export interface CodePlan {
   /** Submitted an attempt today. */
   attempted: boolean;
   passed: boolean;
-  /** Every problem is solved; this one is offered again. */
-  again: boolean;
+}
+
+/** A solved problem due to be solved again (one a day). */
+export interface CodeAgainPlan {
+  slug: string;
+  title: string;
+  difficulty: Difficulty;
+  /** The problem page; starts from the starter code while still to do. */
+  path: string;
+  /** Days since the latest passing attempt, in the learner's own days. */
+  days_since_solved: number | null;
+  /** Solved problems due today, this one included until it is done. */
+  due_count: number;
+  /** Solved again today. */
+  done: boolean;
+  /** Once done: the day it is due again. */
+  comes_back: string | null;
+}
+
+/** An exercise from an enrolled elective track. */
+export interface ElectiveCodePlan {
+  track_slug: string;
+  track_title: string;
+  /** `<lesson slug>#<exercise id>` */
+  slug: string;
+  title: string;
+  lesson_slug: string;
+  lesson_title: string;
+  /** The lesson page, at the exercise. */
+  path: string;
+  /** Submitted an attempt today. */
+  attempted: boolean;
+  passed: boolean;
+}
+
+/** A lesson whose review questions the learner keeps missing. */
+export interface WeakLesson {
+  slug: string;
+  title: string;
+  misses: number;
+  questions: number;
+}
+
+/** Where a solved problem stands after a passing submission. */
+export interface PracticeSchedule {
+  /** scheduled: first solve; advanced: solved again once due; unchanged: solved before it was due. */
+  change: "scheduled" | "advanced" | "unchanged";
+  box: number;
+  /** The day it is due to be solved again. */
+  due: string;
 }
 
 export interface LessonPlan {
@@ -445,6 +508,27 @@ export interface LessonPlan {
   title: string;
   module_title: string;
   minutes: number;
+  /** The furthest section reached, where reading picks up; null before the first. */
+  continue_at: { id: string; title: string } | null;
+  sections_reached: number;
+  sections_total: number;
+  /** The rest of the lesson from where to continue, at least 1. */
+  minutes_left: number;
+  /** The section to read next, at least 1. */
+  next_section_minutes: number;
+  /** A new section read, or a lesson of the same path finished, today. */
+  done: boolean;
+}
+
+/** The roadmap's remaining hours at the planned and the actual weekly pace. */
+export interface Pace {
+  planned_hours_per_week: number;
+  /** Over the last `measured_days` days; null with no study minutes. */
+  actual_hours_per_week: number | null;
+  measured_days: number;
+  remaining_hours: number;
+  weeks_at_planned: number | null;
+  weeks_at_actual: number | null;
 }
 
 export interface ElectiveLessonPlan extends LessonPlan {
@@ -481,6 +565,12 @@ export interface Daily {
   streak: Streak;
   review: ReviewPlan;
   code: CodePlan | null;
+  /** A solved problem due to be solved again. */
+  code_again: CodeAgainPlan | null;
+  /** An exercise from each enrolled elective track that has one. */
+  elective_code: ElectiveCodePlan[];
+  /** Lessons whose review questions are missed most. */
+  weak: WeakLesson[];
   /** The core roadmap's next lesson. */
   lesson: LessonPlan | null;
   /** The next lesson of each elective track the learner is enrolled in and has not finished. */
@@ -489,6 +579,7 @@ export interface Daily {
   calendar: CalendarDay[];
   /** The whole catalogue, earned or not. */
   badges: DailyBadge[];
+  pace: Pace;
 }
 
 export interface DailyBeat {

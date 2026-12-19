@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api, streamPost } from "../lib/api";
 import { ChatBubble, ChatHistoryToTurns, useStreamingChat } from "../components/CoachDock";
 import { useCoachStatus } from "../lib/queries";
+import { useStudyBeat } from "../lib/useStudyBeat";
 import type { ChatMessage, Conversation } from "../lib/types";
 import { Button, ErrorBox, Spinner } from "../components/ui";
 import { cn, timeAgo } from "../lib/utils";
@@ -20,6 +21,7 @@ export default function CoachPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  useStudyBeat();
   const status = useCoachStatus();
   const list = useQuery({ queryKey: ["conversations"], queryFn: () => api.get<Conversation[]>("/coach/conversations") });
   const detail = useQuery({

@@ -175,6 +175,49 @@ test.describe("authenticated flows", () => {
     expect(graded.tests.length).toBe(graded.total_count);
   });
 
+  test("solving a problem again starts from the starter code and keeps the earlier attempt", async ({ page }) => {
+    const solution =
+      "function two_sum(nums, target) {\n  const seen = new Map();\n  for (let i = 0; i < nums.length; i++) {\n    if (seen.has(target - nums[i])) return [seen.get(target - nums[i]), i];\n    seen.set(nums[i], i);\n  }\n  return [];\n}\n";
+    const typeSolution = async () => {
+      await page.locator(".cm-content").click();
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.press("Delete");
+      await page.keyboard.insertText(solution);
+    };
+    await register(page);
+    await page.goto("/practice/two-sum");
+    await page.getByRole("button", { name: "JavaScript" }).click();
+    await typeSolution();
+    await page.getByTestId("run-tests").click();
+    await expect(page.getByTestId("server-verdict")).toContainText("Solved: the server's check passed all", { timeout: 60_000 });
+
+    const problem = await (await page.request.get("/api/problems/two-sum")).json();
+    const starter: string = problem.signatures.javascript.starter;
+    await page.goto("/practice/two-sum?again=1");
+    await expect(page.getByTestId("again-note")).toHaveText("Solving again from scratch. Your earlier attempts are under Past attempts.");
+    await page.getByRole("button", { name: "JavaScript" }).click();
+    const editor = page.locator(".cm-content");
+    await expect(editor).toContainText(starter.trim().split("\n")[0]);
+    await expect(editor).not.toContainText("seen.set");
+    await expect(page.getByTestId("restored-attempt")).toHaveCount(0);
+
+    // The earlier attempt is listed, behind a closed disclosure.
+    const past = page.getByRole("button", { name: "Your past attempts" });
+    await expect(past).toHaveAttribute("aria-expanded", "false");
+    await past.click();
+    await expect(page.getByTestId("past-attempts")).toContainText("Passed");
+
+    // Solved again before it is due: the page says when it comes back.
+    await typeSolution();
+    await page.getByTestId("run-tests").click();
+    await expect(page.getByTestId("server-verdict")).toContainText("It was not due yet, so it still comes back on", { timeout: 60_000 });
+
+    // The usual page still opens on the saved draft.
+    await page.goto("/practice/two-sum");
+    await page.getByRole("button", { name: "JavaScript" }).click();
+    await expect(page.locator(".cm-content")).toContainText("seen.set");
+  });
+
   test("quiz grading and comments", async ({ page }) => {
     await register(page);
     await page.goto("/learn/data-structures/hashing/hash-tables");
@@ -241,6 +284,44 @@ test.describe("authenticated flows", () => {
     await expect(calendar.getByRole("img").last()).toHaveAttribute("aria-label", /completed a step/);
   });
 
+  // Whether a section counts as read today (20 seconds after the one before)
+  // is covered by the API tests; this checks the position is saved and used.
+  test("reading position: a passed section is saved and the plan continues there", async ({ page }) => {
+    await register(page);
+    await page.goto("/dashboard");
+    // The page marks the lesson in progress once it knows the learner's
+    // progress, which is also when it starts watching the headings.
+    const opened = page.waitForResponse((r) => r.request().method() === "PUT" && /\/api\/progress\/lessons\/[^/]+\/[^/]+\/[^/]+$/.test(r.url()));
+    await page.getByTestId("continue").click();
+    await expect(page).toHaveURL(/\/learn\//);
+    await opened;
+    const lessonUrl = page.url();
+
+    const heading = page.locator(".prose-ascend h2[id]").nth(1);
+    const id = await heading.getAttribute("id");
+    const title = (await heading.textContent())?.trim() ?? "";
+    expect(id).toBeTruthy();
+    const saved = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().endsWith("/position"));
+    await heading.evaluate((el) => el.scrollIntoView());
+    const position = await (await saved).json();
+    expect(position.heading).toBe(id);
+
+    // Back on the lesson: where the reader stopped, with a link there.
+    await page.goto(lessonUrl);
+    const resume = page.getByTestId("resume");
+    await expect(resume).toContainText(`You stopped at ${title}.`);
+    await expect(resume.getByRole("link")).toHaveAttribute("href", `#${id}`);
+
+    // The plan's Read step continues at that section and opens the lesson there.
+    await page.goto("/dashboard");
+    const read = page.getByTestId("continue");
+    await expect(read).toHaveAttribute("href", new RegExp(`#${id}$`));
+    await expect(read).toContainText(`Continue at ${title}`);
+    await read.click();
+    await expect(page).toHaveURL(new RegExp(`#${id}$`));
+    await expect(page.locator(`[id="${id}"]`)).toBeInViewport();
+  });
+
   test("profile update and logout everywhere", async ({ page }) => {
     await register(page);
     await page.goto("/profile");
@@ -251,6 +332,37 @@ test.describe("authenticated flows", () => {
     await expect(page).toHaveURL("/");
     await page.goto("/dashboard");
     await expect(page).toHaveURL(/\/login/);
+  });
+
+  // Passes with and without VAPID keys on the server (CI runs without).
+  test("notifications on this device: the worker is served and registered only on request", async ({ page, request }) => {
+    const sw = await request.get("/sw.js");
+    expect(sw.status()).toBe(200);
+    expect(sw.headers()["content-type"]).toContain("javascript");
+    expect(sw.headers()["cache-control"]).not.toContain("max-age");
+    expect(await sw.text()).toContain("notificationclick");
+
+    const features = await (await request.get("/api/features")).json();
+    await register(page);
+    await page.goto("/profile");
+    const control = page.getByTestId("device-notifications");
+    await expect(control).toBeVisible();
+    await expect(control).not.toHaveAttribute("data-state", "checking");
+    const state = await control.getAttribute("data-state");
+    if (!features.push) {
+      expect(state).toBe("unavailable");
+      await expect(control).toContainText("not set up on this site");
+    } else {
+      // A test browser may refuse notifications outright (blocked) or lack the
+      // Push API; a fresh account is never "on".
+      expect(["off", "blocked", "unsupported"]).toContain(state);
+      if (state === "off") await expect(control.getByRole("button", { name: "Turn on notifications on this device" })).toBeVisible();
+    }
+    // Looking is not asking: nothing is registered until notifications are turned on.
+    const registrations = await page.evaluate(async () =>
+      "serviceWorker" in navigator ? (await navigator.serviceWorker.getRegistrations()).length : 0,
+    );
+    expect(registrations).toBe(0);
   });
 
   test("account deletion needs the password and cannot be undone", async ({ page }) => {

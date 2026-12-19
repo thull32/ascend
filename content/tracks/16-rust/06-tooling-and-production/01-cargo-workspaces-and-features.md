@@ -230,11 +230,11 @@ Default features are the author's guess at what most users want. For a dependenc
 # --- code grading ---
 # Only what the grader needs: the Cranelift compiler and the runtime. No
 # component model, GC or threads, which learner programs never use.
-wasmtime = { version = "51.0.1", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation", "winch"] }
-wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p1"] }
+wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation", "winch"] }
+wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p1"] }
 ```
 
-Resolved in an empty crate with `cargo tree`, `wasmtime` 51.0.1 with its defaults brings 144 packages; with this line, 89. The same comparison for Tokio, built cold with `-j4`: `features = ["full"]` compiled 21 crates in 4.7 to 4.8 s; `["rt", "macros"]` compiled 9 in 2.7 to 2.8 s. The saving lasts only until one `wasmtime = "51"` elsewhere in the graph unifies the defaults back in; `cargo tree -e features -i wasmtime` shows whether it happened. `cargo tree -d` lists crates present in more than one version: 21 names in this workspace's 534-package lockfile, from `base64` 0.22 and 0.23 to `tower-http`, used at 0.7 by the server while `reqwest` pulls 0.6 (`cargo tree -i tower-http@0.6` shows that). Each duplicate costs compile time and binary size, and its types cannot cross between the two halves.
+Resolved in an empty crate with `cargo tree`, `wasmtime` 51.0.2 with its defaults brings 144 packages; with this line, 89. The same comparison for Tokio, built cold with `-j4`: `features = ["full"]` compiled 21 crates in 4.7 to 4.8 s; `["rt", "macros"]` compiled 9 in 2.7 to 2.8 s. The saving lasts only until one `wasmtime = "51"` elsewhere in the graph unifies the defaults back in; `cargo tree -e features -i wasmtime` shows whether it happened. `cargo tree -d` lists crates present in more than one version: 21 names in this workspace's 534-package lockfile, from `base64` 0.22 and 0.23 to `tower-http`, used at 0.7 by the server while `reqwest` pulls 0.6 (`cargo tree -i tower-http@0.6` shows that). Each duplicate costs compile time and binary size, and its types cannot cross between the two halves.
 
 Features also multiply what you must test: the Cargo Book's "Feature combinations" section notes that tests, docs and clippy run with default features only. `cargo hack`, a third-party subcommand, runs a command per package and per feature (`--each-feature`) or per combination (`--feature-powerset`, bounded by `--depth`). A library with features runs `cargo hack check --each-feature --no-dev-deps` in CI.
 

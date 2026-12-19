@@ -13,6 +13,10 @@ Opening paragraph.
 
 Body.
 
+### A detail
+
+A level-3 heading: part of section one, not a section of its own.
+
 ```exercise
 id: add
 title: Add

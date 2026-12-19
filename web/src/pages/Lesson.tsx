@@ -1,8 +1,10 @@
-import { ArrowLeft, ArrowRight, CheckCircle2, Headphones, List, MessageSquare } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, CheckCircle2, Headphones, List, MessageSquare } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useLocation, useParams } from "react-router";
 import { useAuth } from "../lib/auth";
 import { useLesson, useProgress, useSetLessonStatus } from "../lib/queries";
+import { sectionIds } from "../lib/reading";
+import { useReadingPosition, useScrollToHash } from "../lib/useReadingPosition";
 import { useStudyBeat } from "../lib/useStudyBeat";
 import { formatDuration, useAudio } from "../lib/audio";
 import { Badge, Button, Crumbs, Spinner } from "../components/ui";
@@ -24,10 +26,22 @@ export default function LessonPage() {
   const audio = useAudio();
   const [tocOpen, setTocOpen] = useState(false);
   useStudyBeat();
-
-  // Mark "in progress" on first open; scroll to top on navigation.
+  const { hash } = useLocation();
+  const sections = sectionIds(q.data?.toc ?? []);
+  const saved = progress.data?.positions[slug] ?? null;
+  const reached = useReadingPosition(slug, sections, saved, !!user && !!progress.data && !!q.data);
+  // Where the reader stopped, as it was when the page opened: it does not
+  // follow them as they read on.
+  const [resume, setResume] = useState<{ slug: string; id: string | null } | null>(null);
   useEffect(() => {
-    window.scrollTo({ top: 0 });
+    if (progress.data && resume?.slug !== slug) setResume({ slug, id: progress.data.positions[slug] ?? null });
+  }, [progress.data, slug, resume?.slug]);
+  useScrollToHash(hash, !!q.data, slug);
+
+  // Mark "in progress" on first open; scroll to top on navigation, unless
+  // the link names a heading (useScrollToHash).
+  useEffect(() => {
+    if (!window.location.hash) window.scrollTo({ top: 0 });
     setTocOpen(false);
   }, [slug]);
   useEffect(() => {
@@ -41,6 +55,8 @@ export default function LessonPage() {
   if (!q.data) return <NotFound />;
   const l = q.data;
   const completed = progress.data?.completed_slugs.includes(slug) ?? false;
+  const reachedIds = new Set(sections.slice(0, reached + 1));
+  const stoppedAt = resume?.slug === slug && resume.id ? l.toc.find((h) => h.level === 2 && h.id === resume.id) : undefined;
 
   return (
     <div className="mx-auto flex max-w-6xl gap-8">
@@ -67,7 +83,16 @@ export default function LessonPage() {
               <List className="h-4 w-4" /> Contents
             </button>
           </div>
-          {tocOpen && <Toc toc={l.toc} className="mt-3 lg:hidden" />}
+          {tocOpen && <Toc toc={l.toc} reached={reachedIds} className="mt-3 lg:hidden" />}
+          {stoppedAt && !completed ? (
+            <p className="mt-3 text-sm text-muted" data-testid="resume">
+              You stopped at{" "}
+              <a href={`#${stoppedAt.id}`} className="text-accent underline">
+                {stoppedAt.text}
+              </a>
+              .
+            </p>
+          ) : null}
         </header>
 
         <Markdown source={l.body} lessonSlug={slug} className="prose-ascend prose max-w-none" />
@@ -127,7 +152,7 @@ export default function LessonPage() {
 
       <aside className="sticky top-20 hidden h-[calc(100vh-6rem)] w-64 shrink-0 overflow-y-auto lg:block">
         <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">In this lesson</p>
-        <Toc toc={l.toc} />
+        <Toc toc={l.toc} reached={reachedIds} />
         <p className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-muted">{l.module_title}</p>
         <ol className="space-y-1">
           {l.siblings.map((s, i) => (
@@ -144,16 +169,23 @@ export default function LessonPage() {
   );
 }
 
-function Toc({ toc, className }: { toc: { level: number; text: string; id: string }[]; className?: string }) {
+/** The lesson's headings; sections already reached carry a tick (and say
+ *  so to screen readers). */
+function Toc({ toc, reached, className }: { toc: { level: number; text: string; id: string }[]; reached: Set<string>; className?: string }) {
   return (
     <ul className={cn("space-y-1 text-sm", className)}>
-      {toc.map((h) => (
-        <li key={h.id} className={h.level === 3 ? "pl-3" : ""}>
-          <a href={`#${h.id}`} className="block truncate text-muted hover:text-fg">
-            {h.text}
-          </a>
-        </li>
-      ))}
+      {toc.map((h) => {
+        const done = h.level === 2 && reached.has(h.id);
+        return (
+          <li key={h.id} className={h.level === 3 ? "pl-3" : ""}>
+            <a href={`#${h.id}`} className="flex items-center gap-1 text-muted hover:text-fg">
+              {done ? <Check className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden /> : null}
+              <span className="truncate">{h.text}</span>
+              {done ? <span className="sr-only">, reached</span> : null}
+            </a>
+          </li>
+        );
+      })}
     </ul>
   );
 }

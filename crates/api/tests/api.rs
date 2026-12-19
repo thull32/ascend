@@ -68,6 +68,7 @@ fn config(url: &str) -> Config {
         pwned_passwords_url: None,
         email: ascend_core::config::EmailConfig { resend_api_key: None, from: None, base_url: None },
         contact_email: None,
+        push: None,
     }
 }
 
@@ -2399,6 +2400,8 @@ async fn enrolled_electives_count_toward_lesson_totals_and_the_daily_plan() {
         json!([{
             "track_slug": "lang", "track_title": "A Language",
             "slug": "lang/syntax/loops", "title": "Loops", "module_title": "Syntax", "minutes": 20,
+            "continue_at": null, "sections_reached": 0, "sections_total": 1, "minutes_left": 20,
+            "next_section_minutes": 1, "done": true,
         }])
     );
     assert_eq!(d.body["lesson"]["slug"], "basics/intro/hello", "the core lesson is unchanged");
@@ -2676,9 +2679,338 @@ async fn the_daily_goal_and_reminder_hour_are_validated() {
     assert_eq!(patch(json!({"reminder_hour": null})).await.body["reminder_hour"], Value::Null);
 }
 
+/// The learner's practice schedule for add-two: (box, due, solved_again_on).
+async fn practice_row(app: &TestApp, id: uuid::Uuid) -> (i16, String, Option<String>) {
+    let r = app
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT box, due::text AS due, solved_again_on::text AS again FROM practice_reviews \
+             WHERE user_id = $1 AND problem_slug = 'add-two'",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .expect("scheduled");
+    (r.try_get("", "box").unwrap(), r.try_get("", "due").unwrap(), r.try_get("", "again").unwrap())
+}
+
+#[tokio::test]
+async fn solved_problems_come_back_and_one_is_offered_a_day() {
+    let Some(app) = test_app().await else { return };
+    if grader().is_none() {
+        return;
+    }
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let (right, wrong) = ("def add_two(a, b):\n    return a + b\n", "def add_two(a, b):\n    return a - b\n");
+    let submit = |code: &'static str| {
+        let body = json!({"target_kind": "problem", "target_slug": "add-two", "language": "python", "code": code});
+        app.call("POST", "/api/submissions", Some(body), Some(&cookie), true)
+    };
+    let daily = || app.call("GET", "/api/daily", None, Some(&cookie), false);
+    let today: chrono::NaiveDate = daily().await.body["day"].as_str().unwrap().parse().unwrap();
+    let day = |n: u64| (today + chrono::Days::new(n)).to_string();
+
+    // A failing attempt schedules nothing.
+    let r = submit(wrong).await;
+    assert_eq!(r.body["passed"], false, "{:?}", r.body);
+    assert!(r.body.get("schedule").is_none(), "{:?}", r.body);
+    assert_eq!(count(&app, "SELECT count(*) AS n FROM practice_reviews WHERE user_id = $1", id).await, 0);
+
+    // The first solve: box 1, due in three days, not offered before then.
+    let r = submit(right).await;
+    assert_eq!(r.body["schedule"], json!({"change": "scheduled", "box": 1, "due": day(3)}), "{:?}", r.body);
+    assert_eq!(daily().await.body["code_again"], Value::Null);
+
+    // Solving it again early changes nothing.
+    let r = submit(right).await;
+    assert_eq!(r.body["schedule"], json!({"change": "unchanged", "box": 1, "due": day(3)}));
+    assert_eq!(practice_row(&app, id).await, (1, day(3), None));
+
+    // Three days on (as if): due, and offered to solve from scratch. With
+    // every problem solved there is no new one to suggest.
+    exec(&app, "UPDATE practice_reviews SET due = due - 3 WHERE user_id = $1", id).await;
+    exec(&app, "UPDATE submissions SET created_at = created_at - interval '3 days' WHERE user_id = $1", id).await;
+    let plan = daily().await;
+    assert_eq!(
+        plan.body["code_again"],
+        json!({"slug": "add-two", "title": "Add Two", "difficulty": "easy", "path": "/practice/add-two?again=1",
+               "days_since_solved": 3, "due_count": 1, "done": false, "comes_back": null})
+    );
+    assert_eq!(plan.body["code"], Value::Null, "no problem is offered again at random");
+
+    // A failing attempt changes nothing, and is left to the "solve again" step.
+    assert_eq!(submit(wrong).await.body["passed"], false);
+    assert_eq!(practice_row(&app, id).await, (1, today.to_string(), None));
+    let plan = daily().await;
+    assert_eq!(plan.body["code_again"]["done"], false);
+    assert_eq!(plan.body["code"], Value::Null, "not shown twice");
+
+    // Solved once due: up a box, a week away, and today's step is done.
+    let r = submit(right).await;
+    assert_eq!(r.body["schedule"], json!({"change": "advanced", "box": 2, "due": day(7)}));
+    assert_eq!(practice_row(&app, id).await, (2, day(7), Some(today.to_string())));
+    assert_eq!(
+        daily().await.body["code_again"],
+        json!({"slug": "add-two", "title": "Add Two", "difficulty": "easy", "path": "/practice/add-two",
+               "days_since_solved": 0, "due_count": 0, "done": true, "comes_back": day(7)})
+    );
+
+    // One a day: due again (as if), it still shows as today's done step.
+    exec(&app, "UPDATE practice_reviews SET due = due - 7 WHERE user_id = $1", id).await;
+    let plan = daily().await;
+    assert_eq!((&plan.body["code_again"]["done"], &plan.body["code_again"]["due_count"]), (&json!(true), &json!(1)));
+    // The next day it is offered again.
+    exec(&app, "UPDATE practice_reviews SET solved_again_on = solved_again_on - 1 WHERE user_id = $1", id).await;
+    assert_eq!(daily().await.body["code_again"]["done"], false);
+}
+
+#[tokio::test]
+async fn the_migration_schedules_every_solved_problem_in_box_one() {
+    use sea_orm::TransactionTrait;
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    // All of it runs in one transaction that is rolled back at the end: the
+    // backfill reads every learner's submissions, and the tests running
+    // beside this one must never see what it writes.
+    let txn = app.db.begin().await.unwrap();
+    let run = |sql: String| {
+        let txn = &txn;
+        async move {
+            txn.execute_raw(Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres, sql, [id.into()]))
+                .await
+                .unwrap();
+        }
+    };
+    let schedule = || async {
+        txn.query_all_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT problem_slug, box, due::text AS due FROM practice_reviews WHERE user_id = $1 ORDER BY problem_slug",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let slug: String = r.try_get("", "problem_slug").unwrap();
+            (slug, r.try_get::<i16>("", "box").unwrap(), r.try_get::<String>("", "due").unwrap())
+        })
+        .collect::<Vec<_>>()
+    };
+    let backfill = || async { txn.execute_unprepared(migration::PRACTICE_BACKFILL).await.unwrap() };
+
+    // Solved before the schedule existed, the latest pass at 20:00 UTC on
+    // 10 March: the 11th in Auckland. A later failing attempt and a problem
+    // never passed do not count.
+    run("UPDATE users SET timezone = 'Pacific/Auckland' WHERE id = $1".into()).await;
+    let old = |slug: &str, passed: bool, at: &str| {
+        format!(
+            "INSERT INTO submissions (id, user_id, target_kind, target_slug, language, code, passed, passed_count, \
+             total_count, results, created_at) \
+             VALUES (gen_random_uuid(), $1, 'problem', '{slug}', 'python', '', {passed}, 0, 2, '[]', '{at}')"
+        )
+    };
+    run(old("add-two", true, "2026-03-01 10:00+00")).await;
+    run(old("add-two", true, "2026-03-10 20:00+00")).await;
+    run(old("add-two", false, "2026-03-12 10:00+00")).await;
+    run(old("never-passed", false, "2026-03-12 10:00+00")).await;
+    backfill().await;
+    assert_eq!(
+        schedule().await,
+        [("add-two".to_string(), 1, "2026-03-14".to_string())],
+        "three days after their own day"
+    );
+
+    // A schedule that exists is left as it is.
+    run("UPDATE practice_reviews SET box = 3, due = '2026-06-01' WHERE user_id = $1".into()).await;
+    backfill().await;
+    assert_eq!(schedule().await, [("add-two".to_string(), 3, "2026-06-01".to_string())]);
+
+    // Misses count from the migration on: a question starts with none,
+    // whatever its box.
+    run("INSERT INTO review_items (user_id, question, box, due) VALUES ($1, 'basics/intro/hello#1', 1, '2026-03-13')"
+        .into())
+    .await;
+    let lapses = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT lapses FROM review_items WHERE user_id = $1",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lapses.try_get::<i16>("", "lapses").unwrap(), 0);
+    txn.rollback().await.unwrap();
+    assert_eq!(
+        count(&app, "SELECT count(*) AS n FROM practice_reviews WHERE user_id = $1", id).await,
+        0,
+        "rolled back"
+    );
+}
+
+#[tokio::test]
+async fn every_miss_of_a_review_question_counts_and_a_right_answer_never_takes_one_back() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let lapses = |n: u8| {
+        let sql = format!(
+            "SELECT lapses::bigint AS n FROM review_items WHERE user_id = $1 AND question = 'basics/intro/hello#{n}'"
+        );
+        let app = &app;
+        async move { count(app, &sql, id).await }
+    };
+    let quiz = |answers: Value| {
+        app.call(
+            "POST",
+            "/api/quizzes/basics/intro/hello/grade",
+            Some(json!({ "answers": answers })),
+            Some(&cookie),
+            true,
+        )
+    };
+
+    // A graded quiz: each missed question counts once.
+    assert_eq!(quiz(json!([1, 0])).await.status, StatusCode::OK);
+    assert_eq!((lapses(1).await, lapses(2).await), (0, 1));
+    assert_eq!(quiz(json!([0, 0])).await.status, StatusCode::OK);
+    assert_eq!((lapses(1).await, lapses(2).await), (1, 2));
+
+    // The text review: a wrong answer counts, a right one changes nothing.
+    exec(&app, "UPDATE review_items SET due = due - 1 WHERE user_id = $1", id).await;
+    let answer = |question: &'static str, chosen: usize| {
+        let body = json!({"question": question, "chosen": chosen});
+        app.call("POST", "/api/daily/review/answer", Some(body), Some(&cookie), true)
+    };
+    assert_eq!(answer("basics/intro/hello#2", 0).await.body["correct"], false);
+    assert_eq!(answer("basics/intro/hello#1", 1).await.body["correct"], true);
+    assert_eq!((lapses(1).await, lapses(2).await), (1, 3));
+
+    // The audio review: "missed it" counts once, however often it is set.
+    let day: chrono::NaiveDate =
+        app.call("GET", "/api/daily", None, Some(&cookie), false).await.body["day"].as_str().unwrap().parse().unwrap();
+    let items = json!([{"question": "basics/intro/hello#1", "lesson": "basics/intro/hello", "lesson_title": "Hello",
+                        "start": 0.0, "box": 3, "got": null}]);
+    app.db
+        .execute_raw(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "INSERT INTO audio_reviews (user_id, day, key, items, duration, bytes) VALUES ($1, $2, 'reviews/x.mp3', $3, 1, 1)",
+            [id.into(), day.into(), items.into()],
+        ))
+        .await
+        .unwrap();
+    for got in [false, false, true] {
+        app.state.review.grade(id, day, "basics/intro/hello#1", got).await.unwrap();
+    }
+    assert_eq!((lapses(1).await, lapses(2).await), (2, 3));
+}
+
+#[tokio::test]
+async fn weak_spots_rank_lessons_by_misses_on_questions_not_yet_learned() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let weak = || async { app.call("GET", "/api/daily", None, Some(&cookie), false).await.body["weak"].clone() };
+    assert_eq!(weak().await, json!([]));
+    exec(
+        &app,
+        "INSERT INTO review_items (user_id, question, box, due, lapses) VALUES \
+           ($1, 'basics/intro/hello#1', 1, current_date, 3), \
+           ($1, 'basics/intro/hello#2', 4, current_date, 5), \
+           ($1, 'lang/syntax/loops#1', 2, current_date, 2), \
+           ($1, 'lang/syntax/loops#2', 3, current_date, 2), \
+           ($1, 'lang/syntax/loops#3', 1, current_date, 0), \
+           ($1, 'lang/syntax/variables#1', 1, current_date, 1), \
+           ($1, 'gone/lesson/here#1', 1, current_date, 9)",
+        id,
+    )
+    .await;
+    // hello#2 is in box 4: learned since its misses. variables has one miss,
+    // under the threshold of two. A lesson no longer in the curriculum is
+    // left out.
+    assert_eq!(
+        weak().await,
+        json!([
+            {"slug": "lang/syntax/loops", "title": "Loops", "misses": 4, "questions": 2},
+            {"slug": "basics/intro/hello", "title": "Hello", "misses": 3, "questions": 1},
+        ])
+    );
+    exec(&app, "UPDATE review_items SET lapses = 2 WHERE user_id = $1 AND question = 'lang/syntax/variables#1'", id)
+        .await;
+    assert_eq!(weak().await.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn an_enrolled_elective_offers_an_exercise_from_the_lessons_opened() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let daily = || app.call("GET", "/api/daily", None, Some(&cookie), false);
+    let status = |lesson: &'static str, status: &'static str| {
+        let path = format!("/api/progress/lessons/{lesson}");
+        let (app, cookie) = (&app, &cookie);
+        async move { app.call("PUT", &path, Some(json!({ "status": status })), Some(cookie), true).await }
+    };
+    let submitted = |exercise: &str, passed: bool, at: &str| {
+        format!(
+            "INSERT INTO submissions (id, user_id, target_kind, target_slug, language, code, passed, passed_count, \
+             total_count, results, created_at) \
+             VALUES (gen_random_uuid(), $1, 'exercise', 'lang/syntax/loops#{exercise}', 'rust', '', {passed}, 0, 2, \
+                     '[]', {at})"
+        )
+    };
+
+    // Not enrolled: nothing, even with a lesson open. Enrolled with no lesson
+    // opened: the next lesson (Variables) has no exercise, so still nothing.
+    status("lang/syntax/loops", "in_progress").await;
+    assert_eq!(daily().await.body["elective_code"], json!([]));
+    exec(&app, "DELETE FROM lesson_progress WHERE user_id = $1", id).await;
+    let r = app.call("PUT", "/api/electives/lang", Some(json!({"enrolled": true})), Some(&cookie), true).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(daily().await.body["elective_code"], json!([]));
+
+    // A lesson in progress offers its first unsolved exercise.
+    status("lang/syntax/loops", "in_progress").await;
+    let rust_add = json!({
+        "track_slug": "lang", "track_title": "A Language", "slug": "lang/syntax/loops#rust-add",
+        "title": "Fix it: add two numbers", "lesson_slug": "lang/syntax/loops", "lesson_title": "Loops",
+        "path": "/learn/lang/syntax/loops#exercise-rust-add", "attempted": false, "passed": false,
+    });
+    assert_eq!(daily().await.body["elective_code"], json!([rust_add]));
+
+    // Solved on an earlier day: the next one.
+    exec(&app, &submitted("rust-add", true, "now() - interval '2 days'"), id).await;
+    let plan = daily().await;
+    assert_eq!(plan.body["elective_code"][0]["slug"], "lang/syntax/loops#go-add");
+    assert_eq!(plan.body["elective_code"][0]["path"], "/learn/lang/syntax/loops#exercise-go-add");
+
+    // Everything in the lessons opened is solved, and the next lesson has
+    // no exercise: nothing to offer.
+    exec(&app, &submitted("go-add", true, "now() - interval '2 days'"), id).await;
+    assert_eq!(daily().await.body["elective_code"], json!([]));
+
+    // Today's attempt stays the day's exercise, solved or not.
+    exec(&app, &submitted("rust-add", false, "now()"), id).await;
+    let plan = daily().await;
+    let mut attempted = rust_add.clone();
+    attempted["attempted"] = json!(true);
+    assert_eq!(plan.body["elective_code"], json!([attempted]));
+    assert_eq!(plan.body["code"]["path"], "/learn/lang/syntax/loops#exercise-rust-add", "the Code row links to it too");
+    exec(&app, &submitted("rust-add", true, "now()"), id).await;
+    assert_eq!(daily().await.body["elective_code"][0]["passed"], true);
+
+    // Leaving the track takes it out of the plan.
+    app.call("PUT", "/api/electives/lang", Some(json!({"enrolled": false})), Some(&cookie), true).await;
+    assert_eq!(daily().await.body["elective_code"], json!([]));
+}
+
 #[tokio::test]
 async fn the_reminder_goes_once_a_day_to_learners_whose_goal_is_open() {
     let Some(app) = test_app().await else { return };
+    let _round = REMINDER_ROUNDS.lock().await;
     let (open, open_me) = app.register().await;
     let (met, met_me) = app.register().await;
     let (unverified, unverified_me) = app.register().await;
@@ -2707,7 +3039,7 @@ async fn the_reminder_goes_once_a_day_to_learners_whose_goal_is_open() {
     let reminders = |address: String| {
         app.emails.lock().unwrap().iter().filter(|e| e.to == address && e.subject.contains("study for today")).count()
     };
-    app.state.daily.send_reminders(&app.state.mailer, "https://ascend.test").await.unwrap();
+    app.state.daily.send_reminders(&app.state.mailer, &app.state.push, "https://ascend.test").await.unwrap();
     assert_eq!(reminders(to(&open_me)), 1);
     assert_eq!(reminders(to(&met_me)), 0, "the goal is met");
     assert_eq!(reminders(to(&unverified_me)), 0, "the address is not confirmed");
@@ -2721,8 +3053,293 @@ async fn the_reminder_goes_once_a_day_to_learners_whose_goal_is_open() {
         .unwrap();
     assert!(sent.text.contains("https://ascend.test/dashboard") && sent.text.contains("15 minutes"), "{}", sent.text);
 
-    app.state.daily.send_reminders(&app.state.mailer, "https://ascend.test").await.unwrap();
+    app.state.daily.send_reminders(&app.state.mailer, &app.state.push, "https://ascend.test").await.unwrap();
     assert_eq!(reminders(to(&open_me)), 1, "once a day");
+}
+
+/// A reminder round claims every due learner in the shared database, so
+/// tests that run one take turns: otherwise one test's round could send
+/// another test's reminder.
+static REMINDER_ROUNDS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A stand-in push service on 127.0.0.1: `POST /push/<id>` is accepted
+/// (201), `POST /gone/<id>` answers 410. It keeps every request.
+#[derive(Clone, Default)]
+struct PushInbox(Arc<std::sync::Mutex<Vec<Pushed>>>);
+
+/// One request the stand-in received: its path, headers and body.
+type Pushed = (String, http::HeaderMap, Vec<u8>);
+
+impl PushInbox {
+    fn to(&self, endpoint: &str) -> Vec<(http::HeaderMap, Vec<u8>)> {
+        let path = endpoint.split_once("127.0.0.1").and_then(|(_, rest)| rest.split_once('/')).unwrap().1;
+        let all = self.0.lock().unwrap();
+        all.iter()
+            .filter(|(p, _, _)| p.trim_start_matches('/') == path)
+            .map(|(_, h, b)| (h.clone(), b.clone()))
+            .collect()
+    }
+}
+
+async fn mock_push_service() -> (String, PushInbox) {
+    use axum::extract::Path;
+    let inbox = PushInbox::default();
+    let kept = inbox.clone();
+    let router = axum::Router::new().route(
+        "/{kind}/{id}",
+        axum::routing::post(
+            move |Path((kind, id)): Path<(String, String)>, headers: http::HeaderMap, body: axum::body::Bytes| {
+                let kept = kept.clone();
+                async move {
+                    kept.0.lock().unwrap().push((format!("/{kind}/{id}"), headers, body.to_vec()));
+                    if kind == "gone" { StatusCode::GONE } else { StatusCode::CREATED }
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (format!("http://{addr}"), inbox)
+}
+
+/// A test app with push set up (a fresh VAPID pair), and its public key.
+async fn push_app() -> Option<(TestApp, String)> {
+    let (public_key, private_key) = ascend_core::webpush::generate_keys();
+    let key = public_key.clone();
+    let app = test_app_with(move |c| {
+        c.push = Some(ascend_core::config::PushConfig {
+            public_key,
+            private_key: SecretString::from(private_key),
+            subject: "mailto:ops@example.com".into(),
+        })
+    })
+    .await?;
+    Some((app, key))
+}
+
+/// The same app, sending to the local stand-in instead of the real push
+/// services: the test replaces the service's endpoint check.
+fn sending_locally(app: TestApp) -> TestApp {
+    let mut state = app.state.clone();
+    let local: ascend_core::services::push::EndpointCheck =
+        Arc::new(|u: &url::Url| u.scheme() == "http" && u.host_str() == Some("127.0.0.1"));
+    state.push = state.push.clone().with_endpoint_check(local);
+    TestApp { router: app::build(state.clone()), state, ..app }
+}
+
+/// A browser's subscription at `endpoint`, and the private key and auth
+/// secret the browser would decrypt with.
+fn subscription(endpoint: String) -> (Value, Vec<u8>, Vec<u8>) {
+    use ascend_core::webpush::{b64, generate_keys, unb64};
+    let (public, private) = generate_keys();
+    let auth = uuid::Uuid::new_v4().as_bytes().to_vec();
+    let json = json!({"endpoint": endpoint, "expirationTime": null, "keys": {"p256dh": public, "auth": b64(&auth)}});
+    (json, unb64(&private).unwrap(), auth)
+}
+
+#[tokio::test]
+async fn push_subscriptions_accept_only_known_push_services() {
+    let Some((app, key)) = push_app().await else { return };
+    let (cookie, _) = app.register().await;
+    assert_eq!(app.call("GET", "/api/push/key", None, None, false).await.status, StatusCode::UNAUTHORIZED);
+    let r = app.call("GET", "/api/push/key", None, Some(&cookie), false).await;
+    assert_eq!(r.body, json!({"public_key": key}));
+    assert_eq!(app.call("GET", "/api/features", None, None, false).await.body["push"], true);
+
+    let fcm = || format!("https://fcm.googleapis.com/fcm/send/{}", uuid::Uuid::now_v7());
+    let save = |body: Value| app.call("POST", "/api/push/subscriptions", Some(body), Some(&cookie), true);
+    let (good, _, _) = subscription(fcm());
+    let no_csrf = app.call("POST", "/api/push/subscriptions", Some(good.clone()), Some(&cookie), false).await;
+    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN);
+    for endpoint in [
+        "http://fcm.googleapis.com/fcm/send/abc",
+        "https://142.250.1.95/fcm/send/abc",
+        "https://[::1]/abc",
+        "https://localhost/abc",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://10.0.0.7/abc",
+        "https://push.example.com/abc",
+        "https://fcm.googleapis.com.example.com/abc",
+        "not a url",
+    ] {
+        let (body, _, _) = subscription(endpoint.into());
+        let r = save(body).await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{endpoint}: {:?}", r.body);
+    }
+    let mut bad_keys = good.clone();
+    bad_keys["keys"]["auth"] = json!("c2hvcnQ");
+    assert_eq!(save(bad_keys).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let r = save(good.clone()).await;
+    assert_eq!((r.status, &r.body), (StatusCode::OK, &json!({"devices": 1})));
+    assert_eq!(save(good.clone()).await.body, json!({"devices": 1}), "saving again changes nothing");
+    let list = app.call("GET", "/api/push/subscriptions", None, Some(&cookie), false).await;
+    assert_eq!(list.body, json!({"endpoints": [good["endpoint"]]}));
+    let remove = |endpoint: &Value| {
+        app.call("DELETE", "/api/push/subscriptions", Some(json!({"endpoint": endpoint})), Some(&cookie), true)
+    };
+    assert_eq!(remove(&good["endpoint"]).await.body, json!({"removed": true}));
+    assert_eq!(remove(&good["endpoint"]).await.body, json!({"removed": false}));
+
+    // Another learner cannot remove it; saving it moves the device to them.
+    let (other, _) = app.register().await;
+    save(good.clone()).await;
+    let theirs = app
+        .call("DELETE", "/api/push/subscriptions", Some(json!({"endpoint": good["endpoint"]})), Some(&other), true)
+        .await;
+    assert_eq!(theirs.body, json!({"removed": false}));
+    let moved = app.call("POST", "/api/push/subscriptions", Some(good.clone()), Some(&other), true).await;
+    assert_eq!(moved.body, json!({"devices": 1}));
+    let mine = app.call("GET", "/api/push/subscriptions", None, Some(&cookie), false).await;
+    assert_eq!(mine.body, json!({"endpoints": []}));
+
+    // At most ten devices: past that, the one heard from least recently goes.
+    let id = user_id(&app, &cookie).await;
+    let mut endpoints = Vec::new();
+    for n in 1..=10 {
+        let (body, _, _) = subscription(fcm());
+        assert_eq!(save(body.clone()).await.body, json!({"devices": n}));
+        endpoints.push(body["endpoint"].as_str().unwrap().to_string());
+    }
+    // The first device received a reminder lately; the second never did.
+    exec(&app, "UPDATE push_subscriptions SET last_success_at = now() WHERE user_id = $1 AND created_at = (SELECT min(created_at) FROM push_subscriptions WHERE user_id = $1)", id).await;
+    let (eleventh, _, _) = subscription(fcm());
+    assert_eq!(save(eleventh.clone()).await.body, json!({"devices": 10}));
+    let kept = app.call("GET", "/api/push/subscriptions", None, Some(&cookie), false).await;
+    let kept: Vec<&str> = kept.body["endpoints"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect();
+    assert!(kept.contains(&endpoints[0].as_str()) && !kept.contains(&endpoints[1].as_str()), "{kept:?}");
+    assert!(kept.contains(&eleventh["endpoint"].as_str().unwrap()));
+
+    // Without keys, push is off and says so.
+    let Some(plain) = test_app().await else { return };
+    let (cookie, _) = plain.register().await;
+    assert_eq!(plain.call("GET", "/api/features", None, None, false).await.body["push"], false);
+    assert_eq!(
+        plain.call("GET", "/api/push/key", None, Some(&cookie), false).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let r = plain.call("POST", "/api/push/subscriptions", Some(good), Some(&cookie), true).await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn the_reminder_reaches_learners_by_push_once_a_day() {
+    let Some((app, key)) = push_app().await else { return };
+    let app = sending_locally(app);
+    let _round = REMINDER_ROUNDS.lock().await;
+    let (base, inbox) = mock_push_service().await;
+
+    // Push only (address not confirmed), push and email, a device that is
+    // gone, and nothing to reach.
+    let (pushed, _) = app.register().await;
+    let (both, both_me) = app.register().await;
+    let (gone, _) = app.register().await;
+    let (nothing, _) = app.register().await;
+    let mut ids = Vec::new();
+    for c in [&pushed, &both, &gone, &nothing] {
+        let id = user_id(&app, c).await;
+        exec(
+            &app,
+            "UPDATE users SET reminder_hour = extract(hour FROM now() AT TIME ZONE 'UTC')::int WHERE id = $1",
+            id,
+        )
+        .await;
+        ids.push(id);
+    }
+    exec(&app, "UPDATE users SET email_verified_at = now() WHERE id = $1", ids[1]).await;
+    let mut devices = Vec::new();
+    for (c, kind) in [(&pushed, "push"), (&both, "push"), (&gone, "gone")] {
+        let (body, private, auth) = subscription(format!("{base}/{kind}/{}", uuid::Uuid::now_v7()));
+        let r = app.call("POST", "/api/push/subscriptions", Some(body.clone()), Some(c), true).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        devices.push((body["endpoint"].as_str().unwrap().to_string(), private, auth));
+    }
+    let app = &app;
+    let reminded = |id: uuid::Uuid| async move {
+        count(app, "SELECT count(*)::bigint AS n FROM users WHERE id = $1 AND reminded_on IS NOT NULL", id).await
+    };
+
+    // Email off: push alone reaches the first two.
+    let no_email = ascend_core::email::Mailer::Disabled;
+    app.state.daily.send_reminders(&no_email, &app.state.push, "https://ascend.test").await.unwrap();
+    let (endpoint, private, auth) = &devices[0];
+    let got = inbox.to(endpoint);
+    assert_eq!(got.len(), 1);
+    let (headers, body) = &got[0];
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    assert_eq!(header("content-encoding"), "aes128gcm");
+    assert_eq!(header("ttl"), "14400");
+    assert_eq!(header("topic"), "daily");
+    let authorization = header("authorization");
+    let (token, k) = authorization.strip_prefix("vapid t=").unwrap().split_once(", k=").unwrap();
+    assert_eq!(k, key);
+    let claims = token.split('.').nth(1).unwrap();
+    let claims: Value = serde_json::from_slice(&ascend_core::webpush::unb64(claims).unwrap()).unwrap();
+    assert_eq!((&claims["aud"], &claims["sub"]), (&json!(base), &json!("mailto:ops@example.com")));
+    let message = ascend_core::webpush::decrypt(body, private, auth).expect("decrypts with the subscription's key");
+    let message: Value = serde_json::from_slice(&message).unwrap();
+    assert_eq!(message["title"], "Your Ascend study for today");
+    assert_eq!((&message["url"], &message["tag"]), (&json!("https://ascend.test/dashboard"), &json!("daily-reminder")));
+    assert!(message["body"].as_str().unwrap().contains("15 minutes"), "{message}");
+    assert_eq!(inbox.to(&devices[1].0).len(), 1);
+
+    // The gone device was tried once and forgotten; the learner with no
+    // channel was not claimed, so a later round with email may still reach them.
+    assert_eq!(inbox.to(&devices[2].0).len(), 1);
+    assert_eq!(count(app, "SELECT count(*)::bigint AS n FROM push_subscriptions WHERE user_id = $1", ids[2]).await, 0);
+    assert_eq!((reminded(ids[0]).await, reminded(ids[2]).await, reminded(ids[3]).await), (1, 1, 0));
+
+    // Once a day, whatever the channels.
+    app.state.daily.send_reminders(&app.state.mailer, &app.state.push, "https://ascend.test").await.unwrap();
+    assert_eq!((inbox.to(&devices[0].0).len(), inbox.to(&devices[1].0).len()), (1, 1));
+    let reminder_emails = || {
+        let all = app.emails.lock().unwrap();
+        all.iter().filter(|e| e.to == both_me["email"] && e.subject.contains("study for today")).count()
+    };
+    assert_eq!(reminder_emails(), 0, "claimed by the first round, which had no email");
+
+    // With email on, the next day, a learner with both gets both, and one
+    // with only push gets push.
+    exec(app, "UPDATE users SET reminded_on = reminded_on - 1 WHERE id = $1", ids[0]).await;
+    exec(app, "UPDATE users SET reminded_on = reminded_on - 1 WHERE id = $1", ids[1]).await;
+    let reached =
+        app.state.daily.send_reminders(&app.state.mailer, &app.state.push, "https://ascend.test").await.unwrap();
+    assert!(reached >= 2);
+    assert_eq!((inbox.to(&devices[0].0).len(), inbox.to(&devices[1].0).len()), (2, 2));
+    assert_eq!(reminder_emails(), 1);
+}
+
+#[tokio::test]
+async fn a_test_notification_goes_to_the_learners_own_devices() {
+    let Some((app, _)) = push_app().await else { return };
+    let app = sending_locally(app);
+    let (base, inbox) = mock_push_service().await;
+    let (cookie, _) = app.register().await;
+    let (other, _) = app.register().await;
+    let test = || app.call("POST", "/api/push/test", None, Some(&cookie), true);
+    assert_eq!(test().await.body, json!({"devices": 0, "delivered": 0}));
+
+    let (mine, private, auth) = subscription(format!("{base}/push/{}", uuid::Uuid::now_v7()));
+    let (theirs, _, _) = subscription(format!("{base}/push/{}", uuid::Uuid::now_v7()));
+    app.call("POST", "/api/push/subscriptions", Some(mine.clone()), Some(&cookie), true).await;
+    app.call("POST", "/api/push/subscriptions", Some(theirs.clone()), Some(&other), true).await;
+    let r = test().await;
+    assert_eq!((r.status, &r.body), (StatusCode::OK, &json!({"devices": 1, "delivered": 1})));
+    let got = inbox.to(mine["endpoint"].as_str().unwrap());
+    let message = ascend_core::webpush::decrypt(&got[0].1, &private, &auth).unwrap();
+    let message: Value = serde_json::from_slice(&message).unwrap();
+    assert_eq!((&message["tag"], &message["url"]), (&json!("test"), &json!("http://localhost:8080/profile")));
+    assert!(inbox.to(theirs["endpoint"].as_str().unwrap()).is_empty(), "only the caller's devices");
+    assert_eq!(app.call("POST", "/api/push/test", None, Some(&cookie), false).await.status, StatusCode::FORBIDDEN);
+
+    // Ten an hour.
+    for _ in 0..8 {
+        assert_eq!(test().await.status, StatusCode::OK);
+    }
+    let r = test().await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers.contains_key("retry-after"));
 }
 
 /// One builder for every test that compiles Rust or Go. Absent workspace
@@ -2936,4 +3553,214 @@ async fn function_exercise_replies_are_unchanged() {
         assert_eq!(keys, ["index", "passed", "error", "ms"]);
     }
     assert_eq!(r.body["results"][0], json!({"i": 0, "p": true, "e": null}));
+}
+
+/// `PUT /api/progress/lessons/.../position` with `heading`.
+async fn reach(app: &TestApp, cookie: &str, lesson: &str, heading: &str) -> Res {
+    let path = format!("/api/progress/lessons/{lesson}/position");
+    app.call("PUT", &path, Some(json!({ "heading": heading })), Some(cookie), true).await
+}
+
+/// The reading position: only level-2 headings of the lesson, only forward,
+/// and only an advance 20 seconds after the one before counts as reading.
+#[tokio::test]
+async fn the_reading_position_moves_forward_and_counts_paced_reading() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let hello = "basics/intro/hello";
+    let sections_read = "SELECT coalesce(sum(sections_read), 0)::bigint AS n FROM study_days WHERE user_id = $1";
+    let active_days = "SELECT count(*)::bigint AS n FROM activity_days WHERE user_id = $1";
+
+    let path = format!("/api/progress/lessons/{hello}/position");
+    let no_csrf = app.call("PUT", &path, Some(json!({"heading": "section-one"})), Some(&cookie), false).await;
+    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN);
+    assert_eq!(reach(&app, &cookie, hello, "no-such-heading").await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let detail = reach(&app, &cookie, hello, "a-detail").await;
+    assert_eq!(
+        detail.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a level-3 heading is not a section: {:?}",
+        detail.body
+    );
+    assert_eq!(reach(&app, &cookie, "basics/intro/nope", "section-one").await.status, StatusCode::NOT_FOUND);
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!((&progress.body["positions"], &progress.body["in_progress_slugs"]), (&json!({}), &json!([])));
+
+    // The first report starts the lesson. It comes as the lesson is opened,
+    // so it is not reading yet.
+    let first = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    assert_eq!(
+        first.body,
+        json!({"heading": "section-one", "sections_reached": 1, "sections_total": 2, "advanced": true, "counted": false})
+    );
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["in_progress_slugs"], json!([hello]));
+    assert_eq!(progress.body["positions"], json!({ hello: "section-one" }));
+    assert_eq!((count(&app, sections_read, id).await, count(&app, active_days, id).await), (0, 0));
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    let lesson = &plan.body["lesson"];
+    assert_eq!(lesson["continue_at"], json!({"id": "section-one", "title": "Section one"}));
+    assert_eq!((&lesson["sections_reached"], &lesson["sections_total"]), (&json!(1), &json!(2)));
+    assert_eq!(lesson["done"], false, "no section counted as read yet");
+    let (left, next) = (lesson["minutes_left"].as_u64().unwrap(), lesson["next_section_minutes"].as_u64().unwrap());
+    assert!((1..=10).contains(&left) && (1..=left).contains(&next), "{lesson:?}");
+
+    // The same heading again moves nothing.
+    let again = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!((&again.body["advanced"], &again.body["counted"]), (&json!(false), &json!(false)));
+
+    // Twenty seconds on, the next section counts: for today and the streak.
+    exec(&app, "UPDATE lesson_progress SET read_position_at = now() - interval '21 seconds' WHERE user_id = $1", id)
+        .await;
+    let read = reach(&app, &cookie, hello, "check-yourself").await;
+    assert_eq!(
+        read.body,
+        json!({"heading": "check-yourself", "sections_reached": 2, "sections_total": 2, "advanced": true, "counted": true})
+    );
+    assert_eq!((count(&app, sections_read, id).await, count(&app, active_days, id).await), (1, 1));
+
+    // Backwards is ignored, however long it has been.
+    exec(&app, "UPDATE lesson_progress SET read_position_at = now() - interval '1 hour' WHERE user_id = $1", id).await;
+    let back = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!(back.status, StatusCode::OK);
+    assert_eq!((&back.body["heading"], &back.body["advanced"]), (&json!("check-yourself"), &json!(false)));
+    assert_eq!(count(&app, sections_read, id).await, 1);
+
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    let lesson = &plan.body["lesson"];
+    assert_eq!(lesson["continue_at"], json!({"id": "check-yourself", "title": "Check yourself"}));
+    assert_eq!(lesson["sections_reached"], 2);
+    assert_eq!(lesson["minutes_left"], lesson["next_section_minutes"], "the last section is the rest of the lesson");
+    assert_eq!(lesson["done"], true, "a section read today");
+    assert!(lesson["minutes_left"].as_u64().unwrap() < left, "{lesson:?}");
+
+    // Quick advances move the position without counting.
+    exec(&app, "UPDATE lesson_progress SET read_position = NULL, read_position_at = now() WHERE user_id = $1", id)
+        .await;
+    let quick = reach(&app, &cookie, hello, "check-yourself").await;
+    assert_eq!((&quick.body["advanced"], &quick.body["counted"]), (&json!(true), &json!(false)));
+    assert_eq!(count(&app, sections_read, id).await, 1);
+
+    // A heading the lesson no longer has reads as no position.
+    exec(&app, "UPDATE lesson_progress SET read_position = 'a-removed-heading' WHERE user_id = $1", id).await;
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["positions"], json!({}));
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(
+        (&plan.body["lesson"]["continue_at"], &plan.body["lesson"]["sections_reached"]),
+        (&Value::Null, &json!(0))
+    );
+    let fresh = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!((&fresh.body["heading"], &fresh.body["advanced"]), (&json!("section-one"), &json!(true)));
+}
+
+/// The first advance counts once the lesson has been open 20 seconds; a
+/// finished lesson stays finished; the lesson status and the position are
+/// kept apart; finishing a lesson ticks its path's reading step.
+#[tokio::test]
+async fn reading_positions_and_finished_lessons() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let hello = "basics/intro/hello";
+    let status = |s: &'static str| {
+        let path = format!("/api/progress/lessons/{hello}");
+        let (app, cookie) = (&app, &cookie);
+        async move { app.call("PUT", &path, Some(json!({ "status": s })), Some(cookie), true).await }
+    };
+
+    // Opened 30 seconds ago: the first section counts.
+    assert_eq!(status("in_progress").await.status, StatusCode::OK);
+    exec(&app, "UPDATE lesson_progress SET created_at = now() - interval '30 seconds' WHERE user_id = $1", id).await;
+    let first = reach(&app, &cookie, hello, "section-one").await;
+    assert_eq!((&first.body["advanced"], &first.body["counted"]), (&json!(true), &json!(true)));
+
+    // Finishing keeps the position; the position never un-finishes it.
+    assert_eq!(status("completed").await.status, StatusCode::OK);
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["positions"], json!({ hello: "section-one" }));
+    exec(&app, "UPDATE lesson_progress SET read_position_at = now() - interval '1 minute' WHERE user_id = $1", id)
+        .await;
+    let later = reach(&app, &cookie, hello, "check-yourself").await;
+    assert_eq!((&later.body["advanced"], &later.body["counted"]), (&json!(true), &json!(true)));
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["completed_slugs"], json!([hello]));
+    assert_eq!(progress.body["in_progress_slugs"], json!([]));
+    assert_eq!(progress.body["positions"], json!({ hello: "check-yourself" }));
+    assert_eq!(status("in_progress").await.status, StatusCode::OK);
+    let progress = app.call("GET", "/api/progress", None, Some(&cookie), false).await;
+    assert_eq!(progress.body["positions"], json!({ hello: "check-yourself" }), "the status upsert keeps it");
+
+    // A finished elective lesson ticks that elective's step, not the core one.
+    let (cookie, _) = app.register().await;
+    let enrol = app.call("PUT", "/api/electives/lang", Some(json!({"enrolled": true})), Some(&cookie), true).await;
+    assert_eq!(enrol.status, StatusCode::OK);
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!((&plan.body["lesson"]["done"], &plan.body["electives"][0]["done"]), (&json!(false), &json!(false)));
+    let done = app
+        .call(
+            "PUT",
+            "/api/progress/lessons/lang/syntax/variables",
+            Some(json!({"status": "completed"})),
+            Some(&cookie),
+            true,
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::OK);
+    let plan = app.call("GET", "/api/daily", None, Some(&cookie), false).await;
+    assert_eq!(plan.body["electives"][0]["slug"], "lang/syntax/loops");
+    assert_eq!((&plan.body["lesson"]["done"], &plan.body["electives"][0]["done"]), (&json!(false), &json!(true)));
+}
+
+/// The pace: the planned weekly hours, and the study minutes of the last 28
+/// days as hours a week (over fewer days for a learner who began since).
+#[tokio::test]
+async fn the_pace_compares_planned_and_actual_hours() {
+    let Some(app) = test_app().await else { return };
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    let remaining =
+        app.call("GET", "/api/roadmap", None, Some(&cookie), false).await.body["remaining_hours"].as_f64().unwrap();
+    assert!(remaining > 0.0);
+    let pace = || async { app.call("GET", "/api/daily", None, Some(&cookie), false).await.body["pace"].clone() };
+    let tenth = |x: f64| (x * 10.0).round() / 10.0;
+    let close = |a: &Value, b: f64| (a.as_f64().unwrap() - b).abs() < 0.051;
+
+    let p = pace().await;
+    assert_eq!(p["planned_hours_per_week"], 8.0);
+    assert_eq!((&p["actual_hours_per_week"], &p["weeks_at_actual"]), (&Value::Null, &Value::Null));
+    assert!(close(&p["remaining_hours"], remaining) && close(&p["weeks_at_planned"], tenth(remaining / 8.0)), "{p:?}");
+
+    // 504 minutes in the last four weeks, and an older day outside them.
+    exec(
+        &app,
+        "INSERT INTO study_days (user_id, day, minutes) VALUES \
+           ($1, (now() AT TIME ZONE 'UTC')::date - 40, 90), \
+           ($1, (now() AT TIME ZONE 'UTC')::date - 27, 204), \
+           ($1, (now() AT TIME ZONE 'UTC')::date - 1, 300)",
+        id,
+    )
+    .await;
+    let p = pace().await;
+    assert_eq!(p["measured_days"], 28);
+    assert!(close(&p["actual_hours_per_week"], 2.1), "{p:?}");
+    assert!(close(&p["weeks_at_actual"], tenth(remaining / 2.1)), "{p:?}");
+
+    // A learner who began 14 days ago is measured over two weeks.
+    let (cookie, _) = app.register().await;
+    let id = user_id(&app, &cookie).await;
+    exec(
+        &app,
+        "INSERT INTO study_days (user_id, day, minutes) VALUES ($1, (now() AT TIME ZONE 'UTC')::date - 13, 240)",
+        id,
+    )
+    .await;
+    let set = app.call("PATCH", "/api/auth/me", Some(json!({"weekly_hours": 4})), Some(&cookie), true).await;
+    assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
+    let p = app.call("GET", "/api/daily", None, Some(&cookie), false).await.body["pace"].clone();
+    assert_eq!((&p["measured_days"], &p["planned_hours_per_week"]), (&json!(14), &json!(4.0)));
+    assert!(close(&p["actual_hours_per_week"], 2.0), "{p:?}");
+    assert!(close(&p["weeks_at_planned"], tenth(remaining / 4.0)), "{p:?}");
 }

@@ -9,6 +9,7 @@ import { ChatBubble, useCoachDock, useStreamingChat, type ChatTurn } from "../co
 import { CodeRunner } from "../components/Exercise";
 import { Markdown } from "../components/Markdown";
 import { useProblem } from "../lib/queries";
+import { useStudyBeat } from "../lib/useStudyBeat";
 import type { Evaluation, Interview } from "../lib/types";
 import { Button, ErrorBox, Spinner } from "../components/ui";
 import { cn } from "../lib/utils";
@@ -20,6 +21,7 @@ const GRADING_RETRY_AFTER_MS = 5 * 60 * 1000;
 export default function InterviewRoom() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
+  useStudyBeat();
   const q = useQuery({
     queryKey: ["interview", id],
     queryFn: () => api.get<Interview>(`/interviews/${id}`),

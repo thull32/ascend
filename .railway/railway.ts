@@ -166,6 +166,11 @@ export default defineRailway(() => {
       RESEND_API_KEY: preserve(),
       EMAIL_FROM: preserve(),
       CONTACT_EMAIL: preserve(),
+      // Push notifications for the daily reminder: a VAPID pair from
+      // `ascend-api --generate-vapid-keys`; set both to enable it.
+      VAPID_PUBLIC_KEY: preserve(),
+      VAPID_PRIVATE_KEY: preserve(),
+      VAPID_SUBJECT: preserve(),
       // The audio bucket's S3 credentials, by reference, so regenerating them
       // in Railway redeploys the API with the new ones instead of leaving a
       // stale copy (the API signs links to episodes and writes reviews with them).

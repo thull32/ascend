@@ -24,6 +24,7 @@ pub mod entities;
 pub mod error;
 pub mod metrics;
 pub mod services;
+pub mod webpush;
 
 pub use config::Config;
 pub use error::{AppError, AppResult};

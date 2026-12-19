@@ -80,6 +80,22 @@ pub struct Config {
     pub email: EmailConfig,
     /// `CONTACT_EMAIL`: shown on the privacy page for data requests.
     pub contact_email: Option<String>,
+    /// Push notifications for the daily reminder (`VAPID_*`); unset turns
+    /// them off.
+    pub push: Option<PushConfig>,
+}
+
+/// The VAPID key pair push messages are signed with (RFC 8292). Generate one
+/// with `ascend-api --generate-vapid-keys`.
+#[derive(Debug, Clone)]
+pub struct PushConfig {
+    /// `VAPID_PUBLIC_KEY`: the uncompressed P-256 public key, base64url.
+    pub public_key: String,
+    /// `VAPID_PRIVATE_KEY`: the private scalar, base64url.
+    pub private_key: SecretString,
+    /// `VAPID_SUBJECT`: how a push service can reach the operator, a
+    /// `mailto:` or `https:` URL. Default: the public origin.
+    pub subject: String,
 }
 
 /// The Rust and Go builder: the builder service (`BUILDER_URL` with
@@ -179,6 +195,7 @@ impl Config {
         let session_idle_days = parse_or::<u64>("SESSION_IDLE_DAYS", 14)?;
 
         let api_key = std::env::var("ANTHROPIC_API_KEY").ok().filter(|k| !k.trim().is_empty()).map(SecretString::from);
+        let push = push_from_env(&public_origin)?;
 
         let cfg = Self {
             bind_addr: format!("{host}:{port}"),
@@ -268,6 +285,7 @@ impl Config {
             grader_slots: std::env::var("GRADER_SLOTS").ok().map(|v| v.parse()).transpose().map_err(|_| {
                 ConfigError::Invalid { name: "GRADER_SLOTS", reason: "must be a positive integer".into() }
             })?,
+            push,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -292,6 +310,9 @@ impl Config {
         if self.admin_token.as_ref().is_some_and(|t| t.expose_secret().len() < 32) {
             return Err(ConfigError::Invalid { name: "ADMIN_TOKEN", reason: "must be at least 32 characters".into() });
         }
+        if let Some(push) = &self.push {
+            check_push(push, self.env)?;
+        }
         if self.env == Environment::Production && !self.cookie_secure {
             return Err(ConfigError::Invalid {
                 name: "COOKIE_SECURE",
@@ -303,5 +324,86 @@ impl Config {
 
     pub fn is_production(&self) -> bool {
         self.env == Environment::Production
+    }
+}
+
+/// `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` come as a pair: both or
+/// neither.
+fn push_from_env(public_origin: &str) -> Result<Option<PushConfig>, ConfigError> {
+    let set = |name| std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let generate = "generate a pair with `ascend-api --generate-vapid-keys`";
+    match (set("VAPID_PUBLIC_KEY"), set("VAPID_PRIVATE_KEY")) {
+        (Some(public_key), Some(private_key)) => Ok(Some(PushConfig {
+            public_key,
+            private_key: SecretString::from(private_key),
+            subject: set("VAPID_SUBJECT").unwrap_or_else(|| public_origin.to_string()),
+        })),
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(ConfigError::Invalid {
+            name: "VAPID_PRIVATE_KEY",
+            reason: format!("required with VAPID_PUBLIC_KEY ({generate})"),
+        }),
+        (None, Some(_)) => Err(ConfigError::Invalid {
+            name: "VAPID_PUBLIC_KEY",
+            reason: format!("required with VAPID_PRIVATE_KEY ({generate})"),
+        }),
+    }
+}
+
+/// The pair must be a valid P-256 key pair, and the subject a way to reach
+/// the operator: `mailto:` or `https:` (`http:` too outside production, for
+/// a local origin).
+fn check_push(push: &PushConfig, env: Environment) -> Result<(), ConfigError> {
+    crate::webpush::Vapid::from_base64(push.private_key.expose_secret(), &push.public_key)
+        .map_err(|e| ConfigError::Invalid { name: "VAPID_PRIVATE_KEY", reason: e.to_string() })?;
+    let subject = push.subject.as_str();
+    let ok = subject.starts_with("mailto:")
+        || subject.starts_with("https://")
+        || (env == Environment::Development && subject.starts_with("http://"));
+    if !ok {
+        return Err(ConfigError::Invalid {
+            name: "VAPID_SUBJECT",
+            reason: "must be a mailto: or https:// URL (it defaults to PUBLIC_ORIGIN)".into(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> PushConfig {
+        let (public_key, private) = crate::webpush::generate_keys();
+        PushConfig { public_key, private_key: SecretString::from(private), subject: "mailto:ops@example.com".into() }
+    }
+
+    #[test]
+    fn a_vapid_pair_must_be_valid_and_match() {
+        assert!(check_push(&pair(), Environment::Production).is_ok());
+        let mut swapped = pair();
+        swapped.public_key = pair().public_key;
+        assert!(matches!(
+            check_push(&swapped, Environment::Production),
+            Err(ConfigError::Invalid { name: "VAPID_PRIVATE_KEY", .. })
+        ));
+        let mut malformed = pair();
+        malformed.private_key = SecretString::from("not-a-key".to_string());
+        assert!(check_push(&malformed, Environment::Development).is_err());
+    }
+
+    #[test]
+    fn the_vapid_subject_must_reach_the_operator() {
+        let mut p = pair();
+        p.subject = "http://localhost:8080".into();
+        assert!(check_push(&p, Environment::Development).is_ok());
+        assert!(matches!(
+            check_push(&p, Environment::Production),
+            Err(ConfigError::Invalid { name: "VAPID_SUBJECT", .. })
+        ));
+        p.subject = "https://ascend.engineering".into();
+        assert!(check_push(&p, Environment::Production).is_ok());
+        p.subject = "ops@example.com".into();
+        assert!(check_push(&p, Environment::Development).is_err());
     }
 }

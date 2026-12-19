@@ -4,7 +4,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useAuth } from "./auth";
-import type { CoachStatus, Curriculum, Daily, Lesson, Module, Problem, ProblemSummary, ProgressSummary, ReviewSession, Roadmap, SearchHit, Track } from "./types";
+import type { CoachStatus, Curriculum, Daily, Lesson, Module, Problem, ProblemSummary, ProgressSummary, ReadingPosition, ReviewSession, Roadmap, SearchHit, Track } from "./types";
 
 const CONTENT_STALE = 30 * 60 * 1000;
 
@@ -12,7 +12,7 @@ const CONTENT_STALE = 30 * 60 * 1000;
 export const useFeatures = () =>
   useQuery({
     queryKey: ["features"],
-    queryFn: () => api.get<{ ai: boolean; email: boolean; contact: string | null; signups: "open" | "invite"; audio: boolean; compiled_exercises: boolean }>("/features"),
+    queryFn: () => api.get<{ ai: boolean; email: boolean; contact: string | null; signups: "open" | "invite"; audio: boolean; compiled_exercises: boolean; push: boolean }>("/features"),
     staleTime: 10 * 60_000,
   });
 export const useCurriculum = () => useQuery({ queryKey: ["curriculum"], queryFn: () => api.get<Curriculum>("/curriculum"), staleTime: CONTENT_STALE });
@@ -96,6 +96,18 @@ export function useSetLessonStatus() {
   return useMutation({
     mutationFn: ({ slug, status }: { slug: string; status: "in_progress" | "completed" }) => api.put(`/progress/lessons/${slug}`, { status }),
     onSuccess: invalidate,
+  });
+}
+
+/** Reports the furthest section heading the reader has passed in a lesson. */
+export function useSavePosition() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ slug, heading }: { slug: string; heading: string }) => api.put<ReadingPosition>(`/progress/lessons/${slug}/position`, { heading }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["progress"] });
+      void qc.invalidateQueries({ queryKey: ["daily"] });
+    },
   });
 }
 

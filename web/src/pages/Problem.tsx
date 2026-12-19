@@ -1,6 +1,6 @@
 import { BookOpen, Eye, MessageSquare } from "lucide-react";
 import { useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useProblem, useProgress } from "../lib/queries";
@@ -17,6 +17,8 @@ import NotFound from "./NotFound";
 
 export default function ProblemPage() {
   const { slug = "" } = useParams();
+  // From the daily plan's "Solve again": start from the starter code.
+  const again = useSearchParams()[0].get("again") === "1";
   const q = useProblem(slug);
   const { user } = useAuth();
   const progress = useProgress();
@@ -110,6 +112,7 @@ export default function ProblemPage() {
             timeLimitMs={p.time_limit_ms}
             coachContext={{ kind: "problem", slug }}
             height="420px"
+            again={again}
           />
         </section>
       </div>

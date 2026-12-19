@@ -67,6 +67,7 @@ const PROGRESS: ProgressSummary = {
   module_preferences: {},
   last_lesson: null,
   per_track: [],
+  positions: {},
 };
 
 let enrolled = false;

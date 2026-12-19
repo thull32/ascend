@@ -1,19 +1,29 @@
 //! The daily goal: a few minutes of study every day, and a plan for them.
 //!
 //! * **Minutes.** The goal is minutes of active study (`users.daily_minutes`).
-//!   The browser sends a beat a minute while a lesson, problem or review is
-//!   open and in use; [`DailyService::beat`] counts at most one a minute
+//!   The browser sends a beat a minute while a lesson, problem, review, mock
+//!   interview or coach page is open and in use, or audio plays on the
+//!   listening page; [`DailyService::beat`] counts at most one a minute
 //!   into `study_days`.
 //! * **The plan.** Reading alone does not make a day: [`Daily`] offers a
 //!   short text review (the same Leitner schedule as the audio review, see
 //!   [`super::review`]), one coding problem and the next lesson, plus the
-//!   next lesson of each elective track the learner is enrolled in.
+//!   next lesson of each elective track the learner is enrolled in. A
+//!   lesson step continues at the furthest section reached and estimates
+//!   the minutes left ([`super::reading`]); it is done for the day once a
+//!   new section counted as read, or a lesson was finished. From
+//!   [`super::practice`]: a solved problem due to be solved again, an
+//!   exercise from each enrolled elective, and the lessons whose questions
+//!   are missed most.
+//! * **Pace.** The roadmap's remaining hours at the weekly hours the
+//!   learner planned and at the minutes they actually studied lately.
 //! * **Streak.** Unchanged: a day with any completed step
 //!   ([`super::activity`]), with one missed day a week forgiven. Time on a
 //!   page counts toward the goal, not the streak.
 //! * **Badges.** Milestones, awarded when the overview is read.
-//! * **Reminder.** An opt-in email at the learner's chosen local hour, sent
-//!   only while the day's goal is still open.
+//! * **Reminder.** Opt-in, at the learner's chosen local hour, sent only
+//!   while the day's goal is still open: by email and as a notification on
+//!   each device where they turned notifications on ([`super::push`]).
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -23,7 +33,9 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::activity::{self, LOCAL_TODAY, Streak};
+use super::practice::{self, CodeAgainPlan, ElectiveCodePlan, WeakLesson};
 use super::progress::ProgressSummary;
+use super::reading::{self, Estimate};
 use super::review::{self, GAP_DAYS, MAX_NEW, NEW_PER_LESSON, TARGET};
 use super::roadmap::{RoadmapElective, RoadmapNext};
 use crate::content::Curriculum;
@@ -50,6 +62,12 @@ pub struct Daily {
     pub streak: Streak,
     pub review: ReviewPlan,
     pub code: Option<CodePlan>,
+    /// A solved problem due to be solved again, one a day ([`practice`]).
+    pub code_again: Option<CodeAgainPlan>,
+    /// An exercise from each enrolled elective track that has one to offer.
+    pub elective_code: Vec<ElectiveCodePlan>,
+    /// Lessons whose review questions the learner keeps missing.
+    pub weak: Vec<WeakLesson>,
     /// The core roadmap's next lesson.
     pub lesson: Option<LessonPlan>,
     /// The next lesson of each elective track the learner is enrolled in
@@ -58,6 +76,7 @@ pub struct Daily {
     /// Days with anything on them, oldest first; a day not listed is empty.
     pub calendar: Vec<CalendarDay>,
     pub badges: Vec<Badge>,
+    pub pace: Pace,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,8 +99,6 @@ pub struct CodePlan {
     /// The learner submitted an attempt at it today.
     pub attempted: bool,
     pub passed: bool,
-    /// Every problem is solved; this one is offered again.
-    pub again: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,7 +107,35 @@ pub struct LessonPlan {
     pub title: String,
     pub module_title: String,
     pub minutes: u32,
+    /// Where reading continues and how long the rest should take.
+    #[serde(flatten)]
+    pub reading: Estimate,
+    /// Read today: the learner reached a new section of this lesson today
+    /// that counted as read, or finished a lesson of the same path (the
+    /// core tracks, or this elective) today.
+    pub done: bool,
 }
+
+/// How long the rest of the roadmap takes, at the pace the learner planned
+/// and at the pace they have kept.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Pace {
+    /// `users.weekly_hours`.
+    pub planned_hours_per_week: f32,
+    /// Minutes of active study over the last [`PACE_DAYS`] days, as hours a
+    /// week; `None` with no minutes in that time.
+    pub actual_hours_per_week: Option<f32>,
+    /// Days the actual pace is measured over: [`PACE_DAYS`], or the days
+    /// since the first day with study minutes when that is more recent (a
+    /// week at least is divided by).
+    pub measured_days: i64,
+    pub remaining_hours: f32,
+    pub weeks_at_planned: Option<f32>,
+    pub weeks_at_actual: Option<f32>,
+}
+
+/// The window the actual pace is measured over.
+pub const PACE_DAYS: i64 = 28;
 
 /// An enrolled elective's next lesson: its track, then the lesson's own
 /// fields, as in [`LessonPlan`].
@@ -223,6 +268,17 @@ struct Today {
     introduced: Vec<String>,
 }
 
+/// Today's reading, for the lesson steps.
+#[derive(Default)]
+struct ReadingToday {
+    /// Lesson slug to its reading position and whether it moved today.
+    positions: HashMap<String, (String, bool)>,
+    /// Lessons finished today.
+    completed_today: Vec<String>,
+    /// `study_days.sections_read` today.
+    sections_today: i16,
+}
+
 /// `study_days.introduced`, a JSON array of question ids.
 fn introduced_from(row: &QueryResult) -> Result<Vec<String>, DbErr> {
     let value: serde_json::Value = row.try_get("", "introduced")?;
@@ -294,6 +350,8 @@ impl DailyService {
     /// Everything the Today card, calendar and badges need. `next_lesson` is
     /// the core roadmap's; `electives` are the roadmap's elective tracks,
     /// of which the enrolled ones with a lesson left are offered too.
+    /// `weekly_hours` and `remaining_hours` (the roadmap's) give the pace.
+    #[allow(clippy::too_many_arguments)]
     pub async fn overview(
         &self,
         user_id: Uuid,
@@ -301,6 +359,8 @@ impl DailyService {
         progress: &ProgressSummary,
         next_lesson: Option<RoadmapNext>,
         electives: Vec<RoadmapElective>,
+        weekly_hours: i16,
+        remaining_hours: f32,
     ) -> AppResult<Daily> {
         let day = activity::today(&self.db, user_id).await?;
         let active = activity::days(&self.db, user_id, day).await?;
@@ -349,15 +409,22 @@ impl DailyService {
             .await?;
 
         let remaining = self.pick(user_id, day, today.reviewed as usize, &today.introduced).await?.len();
-        let lesson = next_lesson.map(|n| self.lesson_plan(n));
+        let code_again = practice::code_again(&self.db, &self.curriculum, user_id, day).await?;
+        let code = self.code(user_id, day, progress, code_again.as_ref().map(|c| c.slug.as_str())).await?;
+        let elective_code =
+            practice::elective_code(&self.db, &self.curriculum, user_id, day, progress, &electives).await?;
+        let weak = practice::weak(&self.db, &self.curriculum, user_id).await?;
+        let read = self.reading_today(user_id, day).await?;
+        let lesson = next_lesson.map(|n| self.lesson_plan(n, &read, None));
         let electives = electives
             .into_iter()
             .filter(|e| e.enrolled)
             .filter_map(|e| {
-                let lesson = self.lesson_plan(e.next_lesson?);
+                let lesson = self.lesson_plan(e.next_lesson?, &read, Some(&e.track_slug));
                 Some(ElectiveLessonPlan { track_slug: e.track_slug, track_title: e.track_title, lesson })
             })
             .collect();
+        let pace = self.pace(user_id, day, weekly_hours, remaining_hours).await?;
         Ok(Daily {
             day,
             goal_minutes,
@@ -365,21 +432,95 @@ impl DailyService {
             goal_met,
             streak,
             review: ReviewPlan { done: today.reviewed as usize, remaining },
-            code: self.code(user_id, day, progress).await?,
+            code,
+            code_again,
+            elective_code,
+            weak,
             lesson,
             electives,
             calendar,
             badges,
+            pace,
         })
     }
 
-    fn lesson_plan(&self, next: RoadmapNext) -> LessonPlan {
+    /// The lesson step: where to continue and whether it is done today.
+    /// `elective` is the track of an elective's step, `None` for the core.
+    fn lesson_plan(&self, next: RoadmapNext, read: &ReadingToday, elective: Option<&str>) -> LessonPlan {
+        let lesson = self.curriculum.lesson(&next.slug);
+        let position = read.positions.get(&next.slug);
+        let reading =
+            lesson.as_deref().map_or_else(Estimate::default, |l| reading::estimate(l, position.map(|p| p.0.as_str())));
+        let read_here = position.is_some_and(|p| p.1) && read.sections_today > 0;
+        let finished_on_path = read.completed_today.iter().any(|slug| {
+            self.curriculum.lesson(slug).is_some_and(|l| match elective {
+                Some(track) => l.track_slug == track,
+                None => self.curriculum.track(&l.track_slug).is_some_and(|t| !t.elective),
+            })
+        });
         LessonPlan {
-            minutes: self.curriculum.lesson(&next.slug).map(|l| l.summary.minutes).unwrap_or_default(),
+            minutes: lesson.map(|l| l.summary.minutes).unwrap_or_default(),
             slug: next.slug,
             title: next.title,
             module_title: next.module_title,
+            reading,
+            done: read_here || finished_on_path,
         }
+    }
+
+    /// Reading positions, which moved today, the lessons finished today and
+    /// the sections counted as read today.
+    async fn reading_today(&self, user_id: Uuid, day: NaiveDate) -> AppResult<ReadingToday> {
+        let rows = self
+            .db
+            .query_all_raw(stmt(
+                "SELECT p.lesson_slug, p.read_position, \
+                   COALESCE((p.read_position_at AT TIME ZONE COALESCE(u.timezone, 'UTC'))::date = $2, false) AS moved, \
+                   COALESCE((p.completed_at AT TIME ZONE COALESCE(u.timezone, 'UTC'))::date = $2, false) AS finished \
+                 FROM lesson_progress p JOIN users u ON u.id = p.user_id \
+                 WHERE p.user_id = $1 AND (p.read_position IS NOT NULL OR p.completed_at IS NOT NULL)",
+                [user_id.into(), day.into()],
+            ))
+            .await?;
+        let mut read = ReadingToday::default();
+        for r in rows {
+            let slug: String = r.try_get("", "lesson_slug")?;
+            if r.try_get("", "finished")? {
+                read.completed_today.push(slug.clone());
+            }
+            if let Some(id) = r.try_get::<Option<String>>("", "read_position")? {
+                read.positions.insert(slug, (id, r.try_get("", "moved")?));
+            }
+        }
+        read.sections_today = self
+            .db
+            .query_one_raw(stmt(
+                "SELECT sections_read FROM study_days WHERE user_id = $1 AND day = $2",
+                [user_id.into(), day.into()],
+            ))
+            .await?
+            .map(|r| r.try_get("", "sections_read"))
+            .transpose()?
+            .unwrap_or(0);
+        Ok(read)
+    }
+
+    /// The pace figures, from the study minutes of the last [`PACE_DAYS`].
+    async fn pace(&self, user_id: Uuid, day: NaiveDate, weekly_hours: i16, remaining_hours: f32) -> AppResult<Pace> {
+        let row = self
+            .db
+            .query_one_raw(stmt(
+                "SELECT COALESCE(sum(minutes) FILTER (WHERE day > $2 AND day <= $3), 0)::bigint AS recent, \
+                        min(day) FILTER (WHERE minutes > 0) AS first \
+                 FROM study_days WHERE user_id = $1",
+                [user_id.into(), (day - Duration::days(PACE_DAYS)).into(), day.into()],
+            ))
+            .await?;
+        let (recent, first): (i64, Option<NaiveDate>) = match row {
+            Some(r) => (r.try_get("", "recent")?, r.try_get("", "first")?),
+            None => (0, None),
+        };
+        Ok(pace(day, weekly_hours, remaining_hours, recent, first))
     }
 
     /// Inserts the badges the learner has reached and returns the catalogue
@@ -428,18 +569,28 @@ impl DailyService {
             .collect())
     }
 
-    /// The coding step: what the learner last submitted today, or else a
-    /// problem to try. Unsolved problems whose lesson is finished come
-    /// first, so practice follows what was learned.
-    async fn code(&self, user_id: Uuid, day: NaiveDate, progress: &ProgressSummary) -> AppResult<Option<CodePlan>> {
+    /// The coding step: what the learner last submitted today, or else an
+    /// unsolved problem to try. Unsolved problems whose lesson is finished
+    /// come first, so practice follows what was learned. Once every problem
+    /// is solved there is none: solved ones come back through
+    /// [`practice::code_again`], and today's problem there (`again`) is left
+    /// to that step rather than shown twice.
+    async fn code(
+        &self,
+        user_id: Uuid,
+        day: NaiveDate,
+        progress: &ProgressSummary,
+        again: Option<&str>,
+    ) -> AppResult<Option<CodePlan>> {
         let row = self
             .db
             .query_one_raw(stmt(
                 "SELECT s.target_kind, s.target_slug, bool_or(s.passed) AS passed \
                  FROM submissions s JOIN users u ON u.id = s.user_id \
                  WHERE s.user_id = $1 AND (s.created_at AT TIME ZONE COALESCE(u.timezone, 'UTC'))::date = $2 \
+                   AND NOT (s.target_kind = 'problem' AND s.target_slug = $3) \
                  GROUP BY s.target_kind, s.target_slug ORDER BY max(s.created_at) DESC LIMIT 1",
-                [user_id.into(), day.into()],
+                [user_id.into(), day.into(), again.unwrap_or_default().into()],
             ))
             .await?;
         if let Some(r) = row {
@@ -456,13 +607,7 @@ impl DailyService {
         let pick = unsolved()
             .find(|p| p.lesson.as_deref().is_some_and(|l| finished.contains(l)))
             .or_else(|| unsolved().next());
-        let (problem, again) = match pick {
-            Some(p) => (p, false),
-            None if problems.is_empty() => return Ok(None),
-            // Everything is solved: a different one each day, to do again.
-            None => (&problems[day.to_epoch_days().unsigned_abs() as usize % problems.len()], true),
-        };
-        Ok(Some(CodePlan {
+        Ok(pick.map(|problem| CodePlan {
             kind: "problem",
             slug: problem.slug.clone(),
             title: problem.title.clone(),
@@ -470,7 +615,6 @@ impl DailyService {
             path: format!("/practice/{}", problem.slug),
             attempted: false,
             passed: false,
-            again,
         }))
     }
 
@@ -487,7 +631,6 @@ impl DailyService {
                 path: format!("/practice/{}", p.slug),
                 attempted: true,
                 passed,
-                again: false,
             });
         }
         let (lesson_slug, id) = slug.split_once('#')?;
@@ -498,10 +641,9 @@ impl DailyService {
             slug: slug.to_string(),
             title: exercise.title.clone(),
             difficulty: None,
-            path: format!("/learn/{lesson_slug}"),
+            path: format!("/learn/{lesson_slug}#{}", practice::exercise_anchor(id)),
             attempted: true,
             passed,
-            again: false,
         })
     }
 
@@ -644,17 +786,29 @@ impl DailyService {
         let box_ = if correct { Ord::min(current + 1, GAP_DAYS.len() as i16) } else { 1 };
         let due = day + review::gap(box_);
         review::schedule(&txn, user_id, question, box_, due).await?;
+        if !correct {
+            review::lapse(&txn, user_id, question).await?;
+        }
         activity::record(&txn, user_id).await?;
         txn.commit().await?;
         Ok(ReviewAnswer { correct, answer: q.answer, explanation: q.explanation.clone(), due })
     }
 
-    /// Emails every learner whose reminder hour has come (their own time
-    /// zone) and whose goal for the day is still open. Each learner is
-    /// claimed for the day before sending, so replicas and restarts never
-    /// send twice; a failed send is not retried. Returns how many went out.
-    pub async fn send_reminders(&self, mailer: &Mailer, origin: &str) -> AppResult<usize> {
-        if !mailer.enabled() {
+    /// Reminds every learner whose reminder hour has come (their own time
+    /// zone) and whose goal for the day is still open, through every channel
+    /// they have: email when the mailer is set up and their address is
+    /// confirmed, and a notification to each device where they turned
+    /// notifications on when push is set up. A learner with neither is left
+    /// alone. Each learner is claimed for the day before sending, so
+    /// replicas and restarts never send twice; a failed send is not retried.
+    /// Returns how many learners at least one reminder reached.
+    pub async fn send_reminders(
+        &self,
+        mailer: &Mailer,
+        push: &super::push::PushService,
+        origin: &str,
+    ) -> AppResult<usize> {
+        if !mailer.enabled() && !push.enabled() {
             return Ok(0);
         }
         // The round runs hourly but not on the hour, so the hour after the
@@ -664,31 +818,45 @@ impl DailyService {
             .query_all_raw(stmt(
                 &format!(
                     "UPDATE users u SET reminded_on = {LOCAL_TODAY} \
-                     WHERE u.reminder_hour IS NOT NULL AND u.email_verified_at IS NOT NULL \
+                     WHERE u.reminder_hour IS NOT NULL \
+                       AND (($1 AND u.email_verified_at IS NOT NULL) \
+                            OR ($2 AND EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = u.id))) \
                        AND extract(hour FROM now() AT TIME ZONE COALESCE(u.timezone, 'UTC'))::int - u.reminder_hour \
                            BETWEEN 0 AND 1 \
                        AND u.reminded_on IS DISTINCT FROM {LOCAL_TODAY} \
                        AND NOT EXISTS (SELECT 1 FROM study_days s \
                                        WHERE s.user_id = u.id AND s.day = {LOCAL_TODAY} AND s.goal_met) \
-                     RETURNING u.id, u.email, u.display_name, u.daily_minutes, {LOCAL_TODAY} AS today"
+                     RETURNING u.id, u.email, u.display_name, u.daily_minutes, {LOCAL_TODAY} AS today, \
+                               ($1 AND u.email_verified_at IS NOT NULL) AS by_email"
                 ),
-                [],
+                [mailer.enabled().into(), push.enabled().into()],
             ))
             .await?;
-        let mut sent = 0;
+        let mut reached = 0;
         for r in rows {
             let (id, to, name): (Uuid, String, String) =
                 (r.try_get("", "id")?, r.try_get("", "email")?, r.try_get("", "display_name")?);
             let (goal, today): (i16, NaiveDate) = (r.try_get("", "daily_minutes")?, r.try_get("", "today")?);
             let days = activity::days(&self.db, id, today).await?;
             let streak = activity::streak(&days, today);
-            let message = reminder(&to, &name, goal, streak.days, days.contains(&today), origin);
-            match mailer.send(&message).await {
-                Ok(()) => sent += 1,
-                Err(e) => tracing::warn!(error = %e, "daily reminder email failed"),
+            let active_today = days.contains(&today);
+            let mut ok = false;
+            if r.try_get::<bool>("", "by_email")? {
+                match mailer.send(&reminder(&to, &name, goal, streak.days, active_today, origin)).await {
+                    Ok(()) => ok = true,
+                    Err(e) => tracing::warn!(error = %e, "daily reminder email failed"),
+                }
             }
+            if push.enabled() {
+                let how = super::push::Delivery { ttl: std::time::Duration::from_secs(4 * 3600), topic: Some("daily") };
+                match push.send(id, &reminder_notification(goal, streak.days, active_today, origin), how).await {
+                    Ok(sent) => ok |= sent.delivered > 0,
+                    Err(e) => tracing::warn!(error = %e, "daily reminder notification failed"),
+                }
+            }
+            reached += usize::from(ok);
         }
-        Ok(sent)
+        Ok(reached)
     }
 }
 
@@ -754,6 +922,26 @@ fn parse(question: &str) -> Option<(&str, usize)> {
     (n >= 1).then_some((lesson, n))
 }
 
+/// The pace figures on `today`: `recent` minutes studied in the last
+/// [`PACE_DAYS`] days, the first day with minutes `first`. A learner who
+/// began more recently is measured over the days since, as at least a week.
+fn pace(today: NaiveDate, weekly_hours: i16, remaining_hours: f32, recent: i64, first: Option<NaiveDate>) -> Pace {
+    let tenth = |x: f32| (x * 10.0).round() / 10.0;
+    let measured_days = first.map_or(PACE_DAYS, |f| ((today - f).num_days() + 1).clamp(1, PACE_DAYS));
+    let weeks = (measured_days as f32 / 7.0).max(1.0);
+    let actual = (recent > 0).then(|| recent as f32 / 60.0 / weeks);
+    let planned = f32::from(weekly_hours);
+    let weeks_at = |per_week: f32| (per_week > 0.0).then(|| tenth(remaining_hours / per_week));
+    Pace {
+        planned_hours_per_week: planned,
+        actual_hours_per_week: actual.map(tenth),
+        measured_days,
+        remaining_hours,
+        weeks_at_planned: weeks_at(planned),
+        weeks_at_actual: actual.and_then(weeks_at),
+    }
+}
+
 fn calendar(
     today: NaiveDate,
     active: &[NaiveDate],
@@ -781,7 +969,9 @@ fn calendar(
         .collect()
 }
 
-fn reminder(to: &str, name: &str, goal: i16, streak: u32, active_today: bool, origin: &str) -> email::Email {
+/// The reminder's message, one paragraph each: the goal, and the streak
+/// when today would break it.
+fn reminder_paragraphs(goal: i16, streak: u32, active_today: bool) -> Vec<String> {
     let mut paragraphs = vec![format!(
         "Your {goal} minutes for today are still open. A short review and one coding problem will cover most of it."
     )];
@@ -789,9 +979,27 @@ fn reminder(to: &str, name: &str, goal: i16, streak: u32, active_today: bool, or
         let days = if streak == 1 { "1 day".to_string() } else { format!("{streak} days") };
         paragraphs.push(format!("Your streak is at {days}. Finishing any step today keeps it going."));
     }
+    paragraphs
+}
+
+const REMINDER_TITLE: &str = "Your Ascend study for today";
+
+/// The reminder as a notification: the same message, opening today's plan.
+/// Its tag makes a new day's reminder replace one still on the screen.
+fn reminder_notification(goal: i16, streak: u32, active_today: bool, origin: &str) -> super::push::Notification {
+    super::push::Notification {
+        title: REMINDER_TITLE.into(),
+        body: reminder_paragraphs(goal, streak, active_today).join(" "),
+        tag: "daily-reminder".into(),
+        url: format!("{origin}/dashboard"),
+    }
+}
+
+fn reminder(to: &str, name: &str, goal: i16, streak: u32, active_today: bool, origin: &str) -> email::Email {
+    let paragraphs = reminder_paragraphs(goal, streak, active_today);
     email::notice(
         to,
-        "Your Ascend study for today",
+        REMINDER_TITLE,
         &format!("Hi {name},"),
         &paragraphs,
         &format!("{origin}/dashboard"),
@@ -906,5 +1114,41 @@ mod tests {
         assert!(at_stake.text.contains("https://ascend.test/profile"));
         let safe = reminder("a@example.com", "Ada", 15, 4, true, "https://ascend.test");
         assert!(!safe.text.contains("streak"));
+    }
+
+    #[test]
+    fn the_pace_divides_recent_minutes_by_the_weeks_they_cover() {
+        let today = d("2026-12-19");
+        // 504 minutes over four weeks: 2.1 hours a week.
+        let p = pace(today, 8, 298.7, 504, Some(d("2026-01-01")));
+        assert_eq!(p.measured_days, 28);
+        assert_eq!(p.actual_hours_per_week, Some(2.1));
+        assert_eq!(p.weeks_at_planned, Some(37.3));
+        assert_eq!(p.weeks_at_actual, Some(142.2));
+
+        // Begun 14 days ago: two weeks, not four.
+        let p = pace(today, 8, 10.0, 240, Some(d("2026-12-06")));
+        assert_eq!((p.measured_days, p.actual_hours_per_week, p.weeks_at_actual), (14, Some(2.0), Some(5.0)));
+
+        // Begun today: a week at least.
+        let p = pace(today, 8, 10.0, 60, Some(today));
+        assert_eq!((p.measured_days, p.actual_hours_per_week), (1, Some(1.0)));
+
+        // No minutes: no actual pace.
+        let p = pace(today, 0, 10.0, 0, None);
+        assert_eq!((p.actual_hours_per_week, p.weeks_at_actual, p.weeks_at_planned), (None, None, None));
+    }
+
+    #[test]
+    fn the_reminder_notification_says_what_the_email_says() {
+        let n = reminder_notification(15, 1, false, "https://ascend.test");
+        assert_eq!(n.title, "Your Ascend study for today");
+        assert_eq!(
+            n.body,
+            "Your 15 minutes for today are still open. A short review and one coding problem will cover most of it. \
+             Your streak is at 1 day. Finishing any step today keeps it going."
+        );
+        assert_eq!((n.tag.as_str(), n.url.as_str()), ("daily-reminder", "https://ascend.test/dashboard"));
+        assert!(!reminder_notification(15, 1, true, "https://ascend.test").body.contains("streak"));
     }
 }

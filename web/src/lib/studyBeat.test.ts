@@ -53,6 +53,38 @@ describe("study beats", () => {
     beats.stop();
   });
 
+  it("beats while audio plays, with no input and the tab hidden", () => {
+    let playing = true;
+    const send = vi.fn();
+    const beats = startStudyBeats({ send, visible: () => false, active: () => playing });
+    vi.advanceTimersByTime(10 * BEAT_EVERY_MS);
+    expect(send).toHaveBeenCalledTimes(10);
+    playing = false;
+    vi.advanceTimersByTime(5 * BEAT_EVERY_MS);
+    expect(send).toHaveBeenCalledTimes(10);
+    beats.stop();
+  });
+
+  it("gives two idle minutes after the audio stops on a visible page", () => {
+    let playing = true;
+    const send = vi.fn();
+    const beats = startStudyBeats({ send, visible: () => true, active: () => playing });
+    vi.advanceTimersByTime(5 * BEAT_EVERY_MS);
+    playing = false;
+    vi.advanceTimersByTime(5 * BEAT_EVERY_MS);
+    // Five while playing, then two more before the page counts as idle.
+    expect(send).toHaveBeenCalledTimes(7);
+    beats.stop();
+  });
+
+  it("keeps the usual rule when nothing is playing", () => {
+    const send = vi.fn();
+    const beats = startStudyBeats({ send, visible: () => false, active: () => false });
+    vi.advanceTimersByTime(3 * BEAT_EVERY_MS);
+    expect(send).not.toHaveBeenCalled();
+    beats.stop();
+  });
+
   it("stops for good when stopped", () => {
     const { send, beats } = start();
     beats.stop();
