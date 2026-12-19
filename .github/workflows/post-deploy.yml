@@ -1,0 +1,152 @@
+name: Post-deploy check
+
+# Checks production in a real browser with web/e2e/postdeploy.spec.ts: after
+# every production deploy, once a day, and on demand. A failure opens (or adds
+# to) an issue assigned to the repository's owner, because GitHub's own
+# failure notification goes to whoever triggered the run, and after a deploy
+# that is Railway's app, which nobody reads.
+#
+# "After a deploy" is Railway's report of it: its GitHub app posts a deployment
+# status for each deployment, and this runs on the "success" ones. Not on CI's
+# completion (workflow_run): a run triggered that way belongs to main's head,
+# and Railway's "Wait for CI" holds that very commit until every GitHub
+# Actions run on it has finished, so a job waiting there for production to
+# serve the commit would wait on itself until its deadline, fail, and its
+# failure would make Railway skip the deploy.
+#
+# The scheduled run still belongs to main's head. If it fails while that
+# commit's deploy is waiting for CI (or for approval), Railway skips that
+# deploy as it would for a failed CI run: docs/RUNBOOK.md, "Post-deploy check".
+on:
+  deployment_status:
+  schedule:
+    - cron: "23 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write # the failure issue
+
+concurrency:
+  group: post-deploy
+  cancel-in-progress: false
+
+env:
+  BASE_URL: https://ascend.engineering
+  ISSUE_TITLE: Production post-deploy check failing
+
+jobs:
+  check:
+    name: Check production
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: >-
+      github.repository == 'thull32/ascend' && (github.event_name != 'deployment_status' ||
+      (github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'ascend / production'))
+    steps:
+      # After a deploy, the deployed commit; otherwise whatever production
+      # serves. /api/readyz reports the commit the image was built from.
+      - name: Wait until production serves the commit
+        id: target
+        env:
+          DEPLOYED: ${{ github.event.deployment.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          serving() { curl -sf --max-time 10 "$BASE_URL/api/readyz" | jq -r .build; }
+          if [[ -n "$DEPLOYED" ]]; then
+            # Railway reports a deployment live once its health check passes;
+            # the builder's deploy of the same commit can report first.
+            deadline=$((SECONDS + 20 * 60))
+            until [[ "$(serving || true)" == "$DEPLOYED" ]]; do
+              if (( SECONDS > deadline )); then
+                now=$(serving || echo "no answer from /api/readyz")
+                echo "::error title=Production never served $DEPLOYED::Railway reported the deployment of $DEPLOYED live, but 20 minutes later production serves $now. Nothing was checked: look at the ascend service's deployments in Railway."
+                exit 1
+              fi
+              sleep 15
+            done
+          fi
+          sha=$(serving) || { echo "::error title=Production does not answer::$BASE_URL/api/readyz did not answer. Nothing was checked."; exit 1; }
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Production reports build '$sha', not a commit"; exit 1; }
+          echo "Production serves $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          # A commit stuck before production (waiting for approval in Railway,
+          # or skipped) is worth knowing about, but not a failed check.
+          main=$(gh api "repos/$GH_REPO/commits/main" --jq '.sha + " " + .commit.committer.date') || main=""
+          if [[ -n "$main" && "${main%% *}" != "$sha" ]]; then
+            echo "::warning title=Production is behind main::Production serves $sha; main is at ${main%% *} (committed ${main#* }). See docs/RUNBOOK.md, \"Post-deploy check\"."
+          fi
+      # The commit production serves, for the reference solutions the
+      # signed-in check submits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - name: Check production
+        id: spec
+        working-directory: web
+        env:
+          POSTDEPLOY: "1"
+          # A dedicated account (docs/RUNBOOK.md, "Post-deploy check"). Without
+          # them, as in a fork, the signed-in checks are skipped.
+          SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
+          SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          if [[ -z "$SMOKE_EMAIL" || -z "$SMOKE_PASSWORD" ]]; then
+            echo "::warning title=Signed-in checks skipped::SMOKE_EMAIL and SMOKE_PASSWORD are not set"
+          fi
+          npx playwright test e2e/postdeploy.spec.ts --project=desktop || {
+            echo "::error title=A post-deploy check failed::Production serves $SHA, and a check failed: see this step's log and the post-deploy-report artifact."
+            exit 1
+          }
+      - if: failure() && steps.spec.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: post-deploy-report
+          path: |
+            web/playwright-report
+            web/test-results
+      - name: Open or update the issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WHAT: >-
+            ${{ steps.target.outcome == 'failure' && 'Production did not serve the deployed commit, or did not answer: nothing was checked.'
+            || steps.spec.outcome == 'failure' && format('Production serves {0}, and a post-deploy check failed.', steps.target.outputs.sha)
+            || 'The check could not run (a set-up step failed).' }}
+        run: |
+          body="$WHAT Run ($GITHUB_EVENT_NAME): $RUN"
+          n=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title --jq 'map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty')
+          if [[ -n "$n" ]]; then
+            gh issue comment "$n" --body "$body"
+          else
+            gh issue create --title "$ISSUE_TITLE" --assignee "$OWNER" \
+              --body "$body"$'\n\n'"What each check covers and what to do: docs/RUNBOOK.md, \"Post-deploy check\". This issue closes itself when the check passes again."
+          fi
+      - name: Close the issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          n=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title --jq 'map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty')
+          [[ -z "$n" ]] || gh issue close "$n" --comment "Passing again on $SHA: $RUN"

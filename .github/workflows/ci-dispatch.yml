@@ -1,0 +1,88 @@
+name: CI for main without a push run
+
+# Dependabot's pull requests are merged by GitHub's auto-merge, which
+# dependabot-automerge.yml turns on with the workflow token; GitHub merges a
+# few seconds after the last required check passes, as that token, and a push
+# made with the workflow token starts no workflow. Such commits reach main
+# with no CI run there. This dispatches CI on main whenever main's head has no
+# run of it (a workflow token may dispatch: that is the exception to the rule).
+#
+# It looks at main's head, not at events, so a merge cannot slip past it: it
+# looks right after a Dependabot pull request's CI succeeds (waiting for the
+# merge that follows) and every hour in case that was missed. Only the head
+# needs a run: CI on main cancels an older run when a newer commit arrives,
+# and Railway deploys the newest commit whose checks pass.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write # dispatch CI
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: Dispatch CI for main's head if it has no run
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      github.repository == 'thull32/ascend' && (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'))
+    steps:
+      - name: Wait for the pull request's merge
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+        # Auto-merge lands seconds after the checks pass; a pull request left
+        # open without auto-merge (a major version) waits for a person.
+        run: |
+          [[ -n "$PR" ]] || { echo "no pull request on this run"; exit 0; }
+          for _ in $(seq 1 30); do
+            read -r state auto < <(gh pr view "$PR" --json state,autoMergeRequest --jq '"\(.state) \(.autoMergeRequest != null)"')
+            echo "#$PR: $state, auto-merge $auto"
+            [[ "$state" == OPEN && "$auto" == true ]] || exit 0
+            sleep 10
+          done
+          echo "#$PR is still waiting to merge; the hourly run will look again"
+      - name: Dispatch CI unless main's head has a run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A run that is queued, in progress or finished counts; one that was
+          # cancelled (by hand: on main, only a newer commit cancels a run, and
+          # then that commit is the head) does not, so it is run again.
+          runs_for() {
+            gh run list --workflow ci.yml --commit "$1" --limit 50 --json event,status,conclusion --jq \
+              '[.[] | select((.event == "push" or .event == "workflow_dispatch") and (.status != "completed" or .conclusion != "cancelled"))] | length'
+          }
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          if (( $(runs_for "$head") > 0 )); then
+            echo "main's head $head has a CI run"
+            exit 0
+          fi
+          gh workflow run ci.yml --ref main
+          echo "::notice::Dispatched CI on main for $head, which had no run"
+          # Stay until the dispatched run exists. Railway deploys a commit once
+          # every GitHub Actions run on it has finished; were this run to
+          # finish first, alone, the commit could deploy before CI started.
+          for _ in $(seq 1 24); do
+            (( $(runs_for "$head") > 0 )) && { echo "CI is running on $head"; exit 0; }
+            sleep 5
+          done
+          now=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          [[ "$now" != "$head" ]] && { echo "main moved on to $now; CI was dispatched on it"; exit 0; }
+          echo "::error::CI was dispatched for $head but no run appeared within 2 minutes"
+          exit 1

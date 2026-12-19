@@ -57,6 +57,57 @@ them, `/api/features` reports `push: false` and the profile says notifications a
 the pair invalidates every subscription: push services refuse messages signed with a new key, so
 learners must turn notifications on again on each device. Rotate only if the private key leaks.
 
+## Post-deploy check
+
+`.github/workflows/post-deploy.yml` runs `web/e2e/postdeploy.spec.ts` against production after every
+deploy (on the "success" deployment status Railway's GitHub app posts), daily at 08:23 UTC, and from the
+Actions tab. Signed out it checks `/api/features` (compiled exercises and audio on), the main pages and
+the first lesson of every track at 1360 and 390 px (no browser errors, no 5xx, no horizontal scroll),
+and that Rust and Go exercises ask for a sign-in. Signed in, with the smoke account, it enrols in both
+language tracks if needed, runs a Rust and a Go exercise (the starter must fail, the reference solution
+from the checked-out commit must pass), checks that `/api/audio`, `/api/audio/review`, `/api/daily`,
+`/api/roadmap` and `/api/progress` answer 200, and that an episode's play link leads to a file the bucket
+serves (a ranged GET answers 206). Run it yourself with
+`cd web && POSTDEPLOY=1 BASE_URL=https://ascend.engineering npx playwright test e2e/postdeploy.spec.ts --project=desktop`
+(add `SMOKE_EMAIL` and `SMOKE_PASSWORD` for the signed-in part).
+
+A failure opens an issue titled "Production post-deploy check failing", assigned to the owner (or comments
+on the open one), and the next passing run closes it. The run says which failure it is:
+
+- *Production never served <commit>*: Railway reported the deployment live, but 20 minutes later
+  `/api/readyz` still names another build. Nothing was checked. Look at the service's deployments.
+- *A post-deploy check failed*: production serves the commit and a check failed. The step log names the
+  check; the `post-deploy-report` artifact has screenshots (traces are off: they would hold the password).
+- A warning *Production is behind main*: main's head has not reached production. Usually it is waiting
+  for approval in Railway (next section).
+
+**The smoke account** is an ordinary account used only by this check: invite it ("Invites" below),
+register with a generated password, then set the repository secrets `SMOKE_EMAIL` and `SMOKE_PASSWORD`
+(`gh secret set SMOKE_PASSWORD`). The check completes onboarding and enrolment itself if needed and signs
+out at the end. Without the secrets (forks, local runs) the signed-in part is skipped with a warning.
+
+**Every Actions run on a commit gates its deploy.** Railway's "Wait for CI" holds a deployment until every
+GitHub Actions run on the commit has finished, and a failed run skips it. Scheduled runs (this check, the
+nightly crawl, the daily dependency audit in `audit.yml`, `ci-dispatch.yml`) belong to main's head, so one that fails while the head waits for CI or
+approval makes Railway skip it. Deploy it with "Deploy Latest Commit" (`CMD + K` on the service) once the
+failure is understood.
+
+## Dependabot merges
+
+`dependabot-automerge.yml` turns on GitHub's auto-merge for minor and patch updates; GitHub merges a few
+seconds after the required checks pass, as the workflow token (`github-actions[bot]`). A push made with
+that token starts no workflow, so no CI runs on main for it. `ci-dispatch.yml` closes that gap: after a
+Dependabot pull request's CI succeeds, and hourly, it dispatches CI on main if main's head has no run.
+
+Railway still does not deploy those commits by itself. Their deployments wait as `NEEDS_APPROVAL` with
+`approvalReason: EXTERNAL_CONTRIBUTOR` (`railway deployment list --service ascend --json`): Railway does
+not deploy a push from a GitHub user without a linked Railway account until someone approves it, and
+`github-actions[bot]` cannot have one. A CI run does not approve anything. Once approved, "Wait for CI"
+applies: Railway waits for every GitHub Actions run on the commit, the dispatched CI included (Railway
+documents no difference between trigger events), and deploys if none failed. To ship them, approve the
+newest such deployment in the service's Deployments tab (older ones are superseded), or let the next push
+by a person deploy main's head, which includes them.
+
 ## API errors
 
 `ApiErrorBudgetFastBurn` / `SlowBurn`.
@@ -182,6 +233,15 @@ Password reset or verification emails not arriving: `ascend_emails_total{outcome
 on the dashboard, then `railway logs --service ascend` for "email failed";
 the provider's error is logged, not shown to learners. Without
 `RESEND_API_KEY` production reports email as unavailable and the UI hides it.
+
+## Audio
+
+The API's four `AUDIO_S3_*` variables are references to the `audio` bucket's credentials
+(`.railway/railway.ts`), so regenerating the credentials in the bucket's Credentials tab redeploys the
+API with the new ones. Until they were references they were copies, and a regenerated secret left
+`/api/audio` answering 503 (the bucket refusing the signed manifest request with 403) until someone
+noticed. If that happens again, someone has set the variables by hand: `railway config plan` then shows
+them changing back to `audio.*`; apply it.
 
 ## Backups
 

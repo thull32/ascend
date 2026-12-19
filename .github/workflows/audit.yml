@@ -1,0 +1,84 @@
+name: Dependency audit
+
+# The audits CI runs, daily on main. An advisory published against a
+# dependency fails them with no commit at all (three against Wasmtime did in
+# December 2026), and CI only runs when something is pushed, so main stayed
+# red until someone ran the audit by hand. A failure opens (or adds to) an
+# issue assigned to the owner; the next passing run closes it.
+#
+# The run belongs to main's head: if it fails while that commit's deploy
+# waits for CI, Railway skips the deploy (docs/RUNBOOK.md, "Post-deploy
+# check").
+on:
+  schedule:
+    - cron: "11 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write # the failure issue
+
+env:
+  ISSUE_TITLE: Dependency audit failing on main
+
+jobs:
+  audit:
+    name: Audit dependencies (RustSec, npm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.repository == 'thull32/ascend'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-audit
+      # Every committed Cargo.lock, from the root so .cargo/audit.toml applies;
+      # all of them even when one fails.
+      - name: Audit Rust dependencies (RustSec)
+        run: |
+          status=0
+          for lock in $(git ls-files '*Cargo.lock'); do
+            echo "::group::$lock"
+            cargo audit --file "$lock" || { echo "::error file=$lock::cargo audit found advisories in $lock"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: ${{ !cancelled() }}
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 24
+      # From the lockfile; nothing needs installing.
+      - name: Audit the web app's production dependencies
+        if: ${{ !cancelled() }}
+        run: pnpm audit --prod
+        working-directory: web
+      - name: Open or update the issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="The daily dependency audit of $GITHUB_SHA failed: $RUN. CI fails the same audits on every pull request until the advisory is fixed (update the dependency) or, with a reason, ignored in .cargo/audit.toml."
+          n=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title --jq 'map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty')
+          if [[ -n "$n" ]]; then
+            gh issue comment "$n" --body "$body"
+          else
+            gh issue create --title "$ISSUE_TITLE" --assignee "$OWNER" --body "$body This issue closes itself when the audit passes again."
+          fi
+      - name: Close the issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          n=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title --jq 'map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty')
+          [[ -z "$n" ]] || gh issue close "$n" --comment "Passing again on $GITHUB_SHA: $RUN"
