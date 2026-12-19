@@ -73,7 +73,7 @@ out at the end. Without the secrets (forks, local runs) the signed-in part is sk
 
 **Every Actions run on a commit gates its deploy.** Railway's "Wait for CI" holds a deployment until every
 GitHub Actions run on the commit has finished, and a failed run skips it. Scheduled runs (this check, the
-nightly crawl, `ci-dispatch.yml`) belong to main's head, so one that fails while the head waits for CI or
+nightly crawl, the daily dependency audit in `audit.yml`, `ci-dispatch.yml`) belong to main's head, so one that fails while the head waits for CI or
 approval makes Railway skip it. Deploy it with "Deploy Latest Commit" (`CMD + K` on the service) once the
 failure is understood.
 
