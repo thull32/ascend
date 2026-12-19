@@ -42,6 +42,21 @@ reference on its next deploy, so redeploy the API right after
 exits at start-up and crash-loops. After rotating it, redeploy the API; until then Rust and Go
 submissions fail (the builder refuses the old token) and everything else works.
 
+**Push notifications** (the daily reminder on learners' devices) need a VAPID key pair. Generate one
+with the binary and set both variables; the subject is how a push service can reach us (it defaults to
+`PUBLIC_ORIGIN`):
+
+```bash
+cargo run -q -p ascend-api -- --generate-vapid-keys   # prints VAPID_PUBLIC_KEY=... and VAPID_PRIVATE_KEY=...
+railway variables --service ascend --set "VAPID_PUBLIC_KEY=B..." --set "VAPID_PRIVATE_KEY=..."
+railway variables --service ascend --set "VAPID_SUBJECT=mailto:ops@your-domain"                  # optional
+```
+
+The API refuses to start with one key and not the other, or with a pair that does not match. Without
+them, `/api/features` reports `push: false` and the profile says notifications are not set up. Changing
+the pair invalidates every subscription: push services refuse messages signed with a new key, so
+learners must turn notifications on again on each device. Rotate only if the private key leaks.
+
 ## Post-deploy check
 
 `.github/workflows/post-deploy.yml` runs `web/e2e/postdeploy.spec.ts` against production after every
@@ -92,21 +107,6 @@ applies: Railway waits for every GitHub Actions run on the commit, the dispatche
 documents no difference between trigger events), and deploys if none failed. To ship them, approve the
 newest such deployment in the service's Deployments tab (older ones are superseded), or let the next push
 by a person deploy main's head, which includes them.
-
-**Push notifications** (the daily reminder on learners' devices) need a VAPID key pair. Generate one
-with the binary and set both variables; the subject is how a push service can reach us (it defaults to
-`PUBLIC_ORIGIN`):
-
-```bash
-cargo run -q -p ascend-api -- --generate-vapid-keys   # prints VAPID_PUBLIC_KEY=... and VAPID_PRIVATE_KEY=...
-railway variables --service ascend --set "VAPID_PUBLIC_KEY=B..." --set "VAPID_PRIVATE_KEY=..."
-railway variables --service ascend --set "VAPID_SUBJECT=mailto:ops@your-domain"                  # optional
-```
-
-The API refuses to start with one key and not the other, or with a pair that does not match. Without
-them, `/api/features` reports `push: false` and the profile says notifications are not set up. Changing
-the pair invalidates every subscription: push services refuse messages signed with a new key, so
-learners must turn notifications on again on each device. Rotate only if the private key leaks.
 
 ## API errors
 
