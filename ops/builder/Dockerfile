@@ -20,7 +20,7 @@
 # Same image (and digest) the main Dockerfile compiles with; the app is built
 # with its Rust. Learners' code is compiled with the pinned Rust installed in
 # the toolchains stage, which is the same version unless the pin moves on.
-FROM lukemathwalker/cargo-chef:latest-rust-1.98-slim-trixie@sha256:38dfdbf4fda95c516f873f33032e490baa988b75f7d83c7d12f788f770785b36 AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1.99-slim-trixie@sha256:c7b109b68df2196f7a8e5f370c4dfd5e4b5b98151f56c2a728887610dc8d1632 AS chef
 WORKDIR /app
 
 # ---------- toolchains ----------
