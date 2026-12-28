@@ -20,7 +20,7 @@
 # Same image (and digest) the main Dockerfile compiles with; the app is built
 # with its Rust. Learners' code is compiled with the pinned Rust installed in
 # the toolchains stage, which is the same version unless the pin moves on.
-FROM lukemathwalker/cargo-chef:latest-rust-1.98-slim-trixie@sha256:38dfdbf4fda95c516f873f33032e490baa988b75f7d83c7d12f788f770785b36 AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1.100-slim-trixie@sha256:155d5eaab858c31da5cb7eb8fcd7f14c9efd084c60f47b46708eb0a13a5b75fe AS chef
 WORKDIR /app
 
 # ---------- toolchains ----------
@@ -85,7 +85,7 @@ RUN cargo build --release -p ascend-builder --features server \
  && cp target/release/ascend-builder /ascend-builder
 
 # ---------- runtime ----------
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 RUN useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin builder
 # The toolchains at the paths the workspace recorded (RUST_SYSROOT, GOROOT).
 COPY --from=toolchains /usr/local/rustup/toolchains /usr/local/rustup/toolchains
